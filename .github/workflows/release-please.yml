@@ -26,6 +26,12 @@ on:
           requests can't read it.
         type: string
         default: ""
+      require-app:
+        description: >-
+          Fail instead of falling back to GH_PAT_RELEASEPLEASE when the app key is missing,
+          for a caller whose release token must not be readable by pull requests.
+        type: boolean
+        default: false
     # The token comes from a GitHub App when RELEASE_APP_PRIVATE_KEY is set (with the
     # variable RELEASE_APP_CLIENT_ID), else from GH_PAT_RELEASEPLEASE. Neither is required:
     # with `secrets: inherit`, a caller whose key is in `environment` passes nothing here.
@@ -88,6 +94,25 @@ jobs:
           permission-contents: write
           permission-pull-requests: write
           permission-issues: write
+
+      # An empty token would leave Release Please on GITHUB_TOKEN, whose tags start no
+      # workflows: the release would happen and the deploy wouldn't.
+      - name: Check the release token
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          PAT: ${{ secrets.GH_PAT_RELEASEPLEASE }}
+          REQUIRE_APP: ${{ inputs.require-app }}
+        shell: bash
+        run: |
+          if [ -n "$APP_TOKEN" ]; then
+            echo "Using the release app's token."
+          elif [ "$REQUIRE_APP" = "true" ]; then
+            echo "::error::require-app is set, but RELEASE_APP_PRIVATE_KEY isn't available (is it in the environment?)"
+            exit 1
+          elif [ -z "$PAT" ]; then
+            echo "::error::Neither RELEASE_APP_PRIVATE_KEY nor GH_PAT_RELEASEPLEASE is set"
+            exit 1
+          fi
 
       # Release Please has no setting for the Latest mark: GitHub gives it to every release
       # it creates. With `mark-latest` off, note which release has the mark now, and put it
