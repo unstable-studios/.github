@@ -70,6 +70,8 @@ on:
 jobs:
   release:
     uses: unstable-studios/.github/.github/workflows/release-please.yml@main
+    with:
+      environment: release
     secrets: inherit
 
 # .github/workflows/publish.yml
@@ -169,18 +171,22 @@ Left empty, the job runs in no environment.
 
 ### Release token from a GitHub App, in an environment
 
-A repository secret, or an org secret visible to the repository, can be read by
-any same-repo pull request: its own copy of a workflow gets every secret. A
-token that can push `v*` tags then lets a pull request tag its own commit and
-run its own deploy workflow. To keep the release token out of reach, give
-Release Please a GitHub App token whose key lives only in an environment
-limited to the default branch:
+`release-please.yml` gets its token from the `unstable-studios-release` app, and
+nothing else. A repository secret, or an org secret visible to the repository,
+can be read by any same-repo pull request: its own copy of a workflow gets every
+secret. A token that can push release tags would then let a pull request tag its
+own commit and run its own deploy workflow. So the app's key lives only in an
+environment limited to the default branch:
 
-1. A GitHub App with Contents, Pull requests and Issues set to read and write,
-   installed on the repository.
-2. An environment `release` with deployment branches set to the default branch
-   only and administrators unable to bypass, holding the secret
-   `RELEASE_APP_PRIVATE_KEY` and the variable `RELEASE_APP_CLIENT_ID`.
+1. The app (Contents, Pull requests and Issues: read and write) is installed on
+   every org repository, so its key can mint a token for any of them. Keep
+   every copy of the key in a `release` environment, never in a repository or
+   org secret.
+2. Create the environment `release` first, with deployment branches set to the
+   default branch only and administrators unable to bypass. GitHub creates a
+   missing environment on first use with no protection rules. Then add the
+   secret `RELEASE_APP_PRIVATE_KEY` and the variable `RELEASE_APP_CLIENT_ID`
+   (`Iv23li4awXAzkYwZj1l2`).
 3. The caller passes the environment and inherits secrets:
 
 ```yaml
@@ -192,9 +198,13 @@ jobs:
     secrets: inherit
 ```
 
-The job mints a token for this repository only and uses it in place of
-`GH_PAT_RELEASEPLEASE`. Tags and pull requests it makes start workflows, as a
-PAT's do. Callers without the key keep using the PAT.
+The job mints a token for this repository only; keep it that way (no `owner`
+or `repositories` on `create-github-app-token`). Tags and pull requests it
+makes start workflows, which `GITHUB_TOKEN`'s don't. Without the key the job
+fails rather than release on `GITHUB_TOKEN`.
+
+Add a tag ruleset on the release tags (creation, update, deletion), with
+bypass for repository admins and the app, so nothing else can push or move one.
 
 `deploy-cloudflare.yml` and `deploy-terraform.yml` take `secrets: inherit` the
 same way: their secrets are optional, so a caller whose deploy secrets are in
@@ -211,6 +221,7 @@ jobs:
   release:
     uses: unstable-studios/.github/.github/workflows/release-please.yml@main
     with:
+      environment: release
       mark-latest: false
     secrets: inherit
 ```
@@ -235,6 +246,8 @@ The publish workflow expects a GitHub Actions artifact (from `actions/upload-art
 jobs:
   release:
     uses: unstable-studios/.github/.github/workflows/release-please.yml@main
+    with:
+      environment: release
     secrets: inherit
 
   build:
@@ -301,6 +314,8 @@ Chained off release-please, so merging the release PR uploads that version:
 jobs:
   release:
     uses: unstable-studios/.github/.github/workflows/release-please.yml@main
+    with:
+      environment: release
     secrets: inherit
 
   testflight:
