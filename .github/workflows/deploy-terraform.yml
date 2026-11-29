@@ -32,7 +32,7 @@ on:
         type: boolean
         default: true
       plan-args:
-        description: "Extra arguments for terraform plan (e.g. -refresh=false -lock=false)"
+        description: "Extra arguments for terraform plan, space-separated on one line (e.g. -refresh=false -lock=false)"
         type: string
         default: ""
       environment:
@@ -40,8 +40,10 @@ on:
         type: string
         default: ""
     secrets:
+      # Not required: a caller whose token is an environment secret (see
+      # `environment`) passes nothing here, and the environment's value wins.
       DOPPLER_TOKEN:
-        required: true
+        required: false
 
 concurrency:
   group: terraform-${{ inputs.working-directory }}
@@ -82,7 +84,7 @@ jobs:
           path: |
             ${{ inputs.working-directory }}/.terraform
             ~/.terraform.d/plugin-cache
-          key: terraform-${{ runner.os }}-${{ hashFiles(format('{0}/.terraform.lock.hcl', inputs.working-directory)) }}
+          key: terraform-${{ runner.os }}-${{ hashFiles(format('{0}/.terraform.lock.hcl', inputs.working-directory), format('{0}/backend.tf', inputs.working-directory)) }}
 
       - name: Terraform init
         run: |
