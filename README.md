@@ -8,7 +8,7 @@ Org-level reusable GitHub Actions workflows for Unstable Studios.
 |----------|---------|------------|
 | [`ci.yml`](.github/workflows/ci.yml) | Lint, typecheck, build, test | `node-version`, `enable-matrix`, `doppler-project`, scripts |
 | [`ci-apple.yml`](.github/workflows/ci-apple.yml) | Run an Apple app's test script on a Mac with Xcode | `script`, `matrix`, `pull-request-matrix` |
-| [`release-please.yml`](.github/workflows/release-please.yml) | Automated versioning and changelogs | `config-file`, `manifest-file`, `mark-latest` |
+| [`release-please.yml`](.github/workflows/release-please.yml) | Automated versioning and changelogs | `config-file`, `manifest-file`, `mark-latest`, `environment` |
 | [`release-pr-check.yml`](.github/workflows/release-pr-check.yml) | Lightweight gate for release PRs (skip full CI) | `manifest-file` |
 | [`commitlint.yml`](.github/workflows/commitlint.yml) | Conventional commit enforcement | `config-file`, `registry-url` |
 | [`publish-npm.yml`](.github/workflows/publish-npm.yml) | Publish to GitHub Packages | `package-filter`, `registry-url` |
@@ -166,6 +166,39 @@ lower-case name.
 protection rules apply. Pass it for the apply with `secrets: inherit`; an
 environment secret takes precedence over a repository secret of the same name.
 Left empty, the job runs in no environment.
+
+### Release token from a GitHub App, in an environment
+
+A repository secret, or an org secret visible to the repository, can be read by
+any same-repo pull request: its own copy of a workflow gets every secret. A
+token that can push `v*` tags then lets a pull request tag its own commit and
+run its own deploy workflow. To keep the release token out of reach, give
+Release Please a GitHub App token whose key lives only in an environment
+limited to the default branch:
+
+1. A GitHub App with Contents, Pull requests and Issues set to read and write,
+   installed on the repository.
+2. An environment `release` with deployment branches set to the default branch
+   only and administrators unable to bypass, holding the secret
+   `RELEASE_APP_PRIVATE_KEY` and the variable `RELEASE_APP_CLIENT_ID`.
+3. The caller passes the environment and inherits secrets:
+
+```yaml
+jobs:
+  release-please:
+    uses: unstable-studios/.github/.github/workflows/release-please.yml@main
+    with:
+      environment: release
+    secrets: inherit
+```
+
+The job mints a token for this repository only and uses it in place of
+`GH_PAT_RELEASEPLEASE`. Tags and pull requests it makes start workflows, as a
+PAT's do. Callers without the key keep using the PAT.
+
+`deploy-cloudflare.yml` and `deploy-terraform.yml` take `secrets: inherit` the
+same way: their secrets are optional, so a caller whose deploy secrets are in
+`environment` passes none, and `CLOUDFLARE_ACCOUNT_ID` can be a variable.
 
 ### Release whose files are attached later
 
