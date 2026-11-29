@@ -19,9 +19,27 @@ on:
           Latest once it is complete (`gh release edit <tag> --latest`).
         type: boolean
         default: true
+      environment:
+        description: >-
+          GitHub environment the job runs in, for its secrets and protection rules (empty for
+          none). Put the release app's key there, limited to the default branch, so pull
+          requests can't read it.
+        type: string
+        default: ""
+      require-app:
+        description: >-
+          Fail instead of falling back to GH_PAT_RELEASEPLEASE when the app key is missing,
+          for a caller whose release token must not be readable by pull requests.
+        type: boolean
+        default: false
+    # The token comes from a GitHub App when RELEASE_APP_PRIVATE_KEY is set (with the
+    # variable RELEASE_APP_CLIENT_ID), else from GH_PAT_RELEASEPLEASE. Neither is required:
+    # with `secrets: inherit`, a caller whose key is in `environment` passes nothing here.
     secrets:
       GH_PAT_RELEASEPLEASE:
-        required: true
+        required: false
+      RELEASE_APP_PRIVATE_KEY:
+        required: false
     outputs:
       releases_created:
         description: "Whether any releases were created"
@@ -52,6 +70,9 @@ concurrency:
 jobs:
   release-please:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    environment: ${{ inputs.environment }}
+    env:
+      HAS_APP: ${{ secrets.RELEASE_APP_PRIVATE_KEY != '' }}
     outputs:
       releases_created: ${{ steps.release.outputs.releases_created }}
       release_created: ${{ steps.release.outputs.release_created }}
@@ -61,6 +82,38 @@ jobs:
       paths_released: ${{ steps.release.outputs.paths_released }}
       all: ${{ toJSON(steps.release.outputs) }}
     steps:
+      # Tags and pull requests made with an app token start workflows, as a PAT's do (the
+      # default GITHUB_TOKEN's don't). Scoped to this repository and what Release Please uses.
+      - name: Release app token
+        id: app
+        if: env.HAS_APP == 'true'
+        uses: actions/create-github-app-token@v3
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      # An empty token would leave Release Please on GITHUB_TOKEN, whose tags start no
+      # workflows: the release would happen and the deploy wouldn't.
+      - name: Check the release token
+        env:
+          APP_TOKEN: ${{ steps.app.outputs.token }}
+          PAT: ${{ secrets.GH_PAT_RELEASEPLEASE }}
+          REQUIRE_APP: ${{ inputs.require-app }}
+        shell: bash
+        run: |
+          if [ -n "$APP_TOKEN" ]; then
+            echo "Using the release app's token."
+          elif [ "$REQUIRE_APP" = "true" ]; then
+            echo "::error::require-app is set, but RELEASE_APP_PRIVATE_KEY isn't available (is it in the environment?)"
+            exit 1
+          elif [ -z "$PAT" ]; then
+            echo "::error::Neither RELEASE_APP_PRIVATE_KEY nor GH_PAT_RELEASEPLEASE is set"
+            exit 1
+          fi
+
       # Release Please has no setting for the Latest mark: GitHub gives it to every release
       # it creates. With `mark-latest` off, note which release has the mark now, and put it
       # back as soon as a new release exists.
@@ -68,7 +121,7 @@ jobs:
         id: latest
         if: ${{ !inputs.mark-latest }}
         env:
-          GH_TOKEN: ${{ secrets.GH_PAT_RELEASEPLEASE }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GH_PAT_RELEASEPLEASE }}
           REPO: ${{ github.repository }}
         shell: bash
         run: |
@@ -90,7 +143,7 @@ jobs:
         with:
           config-file: ${{ inputs.config-file }}
           manifest-file: ${{ inputs.manifest-file }}
-          token: ${{ secrets.GH_PAT_RELEASEPLEASE }}
+          token: ${{ steps.app.outputs.token || secrets.GH_PAT_RELEASEPLEASE }}
 
       - name: Keep the Latest mark where it was
         # Also when the action failed after it made the release: it opens the next release
@@ -101,7 +154,7 @@ jobs:
         # outputs, so a failure only shows as a warning on the run.
         continue-on-error: true
         env:
-          GH_TOKEN: ${{ secrets.GH_PAT_RELEASEPLEASE }}
+          GH_TOKEN: ${{ steps.app.outputs.token || secrets.GH_PAT_RELEASEPLEASE }}
           REPO: ${{ github.repository }}
           PREVIOUS: ${{ steps.latest.outputs.tag }}
           SINCE: ${{ steps.latest.outputs.since }}
