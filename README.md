@@ -14,7 +14,7 @@ Org-level reusable GitHub Actions workflows for Unstable Studios.
 | [`publish-npm.yml`](.github/workflows/publish-npm.yml) | Publish to GitHub Packages | `package-filter`, `registry-url` |
 | [`deploy-cloudflare.yml`](.github/workflows/deploy-cloudflare.yml) | Workers deploy + migrations | `migration-command`, `doppler-project`, scripts |
 | [`preview-cloudflare.yml`](.github/workflows/preview-cloudflare.yml) | Workers PR preview upload + URL comment | `wrangler-subcommand`, `build-script`, `comment-on-pr` |
-| [`deploy-terraform.yml`](.github/workflows/deploy-terraform.yml) | Plan on PR, apply on tag | `working-directory`, `plan-only`, `doppler-project` |
+| [`deploy-terraform.yml`](.github/workflows/deploy-terraform.yml) | Plan on PR, apply on tag | `working-directory`, `plan-only`, `doppler-project`, `plan-args`, `environment` |
 | [`publish-relay.yml`](.github/workflows/publish-relay.yml) | Publish release artifacts to Relay | `org`, `product`, `version`, `artifact-name`, `artifact-path`, `policy-type` |
 | [`publish-testflight.yml`](.github/workflows/publish-testflight.yml) | Archive an iOS app, sign it and upload it to TestFlight | `project`, `scheme`, `version` |
 | [`stale.yml`](.github/workflows/stale.yml) | Auto-close stale issues and PRs | `days-before-stale`, `days-before-close` |
@@ -156,6 +156,16 @@ jobs:
       post-plan-comment: true
     secrets: inherit
 ```
+
+A plan whose credentials can only read (no state lock, no refresh) passes
+`plan-args: -refresh=false -lock=false`. Doppler upper-cases key names, so
+`TF_CLI_ARGS_plan` can't come from a Doppler config: Terraform only reads the
+lower-case name.
+
+`environment` runs the job in a GitHub environment, so its secrets and
+protection rules apply. Pass it for the apply with `secrets: inherit`; an
+environment secret takes precedence over a repository secret of the same name.
+Left empty, the job runs in no environment.
 
 ### Release whose files are attached later
 
