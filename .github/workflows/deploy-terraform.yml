@@ -31,9 +31,19 @@ on:
         description: "Only checkout the infra directory"
         type: boolean
         default: true
+      plan-args:
+        description: "Extra arguments for terraform plan, space-separated on one line (e.g. -refresh=false -lock=false)"
+        type: string
+        default: ""
+      environment:
+        description: "GitHub environment for secrets and protection rules (empty for none)"
+        type: string
+        default: ""
     secrets:
+      # Not required: a caller whose token is an environment secret (see
+      # `environment`) passes nothing here, and the environment's value wins.
       DOPPLER_TOKEN:
-        required: true
+        required: false
 
 concurrency:
   group: terraform-${{ inputs.working-directory }}
@@ -42,6 +52,7 @@ concurrency:
 jobs:
   terraform:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    environment: ${{ inputs.environment }}
     permissions:
       contents: read
       pull-requests: write
@@ -73,7 +84,7 @@ jobs:
           path: |
             ${{ inputs.working-directory }}/.terraform
             ~/.terraform.d/plugin-cache
-          key: terraform-${{ runner.os }}-${{ hashFiles(format('{0}/.terraform.lock.hcl', inputs.working-directory)) }}
+          key: terraform-${{ runner.os }}-${{ hashFiles(format('{0}/.terraform.lock.hcl', inputs.working-directory), format('{0}/backend.tf', inputs.working-directory)) }}
 
       - name: Terraform init
         run: |
@@ -89,13 +100,16 @@ jobs:
 
       - name: Terraform plan
         id: plan
+        # PLAN_ARGS is split on spaces on purpose: it holds several flags.
         run: |
+          read -r -a plan_args <<< "$PLAN_ARGS"
           if [ -n "$DOPPLER_PROJECT" ]; then
-            doppler run -p "$DOPPLER_PROJECT" -c "$DOPPLER_CONFIG" -- terraform plan -no-color -out="$GITHUB_WORKSPACE/tfplan" 2>&1 | tee plan.txt
+            doppler run -p "$DOPPLER_PROJECT" -c "$DOPPLER_CONFIG" -- terraform plan -no-color -out="$GITHUB_WORKSPACE/tfplan" "${plan_args[@]}" 2>&1 | tee plan.txt
           else
-            terraform plan -no-color -out="$GITHUB_WORKSPACE/tfplan" 2>&1 | tee plan.txt
+            terraform plan -no-color -out="$GITHUB_WORKSPACE/tfplan" "${plan_args[@]}" 2>&1 | tee plan.txt
           fi
         env:
+          PLAN_ARGS: ${{ inputs.plan-args }}
           DOPPLER_PROJECT: ${{ inputs.doppler-project }}
           DOPPLER_CONFIG: ${{ inputs.doppler-config }}
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
