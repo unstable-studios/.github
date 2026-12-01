@@ -502,9 +502,17 @@ jobs:
           # Every target's settings by bundle id, in a list: two targets can
           # share an id (a macOS twin, a variant), and picking the first
           # would sign a bundle with another target's entitlements.
+          # -alltargets can list a target more than once with the same
+          # settings (Xcode 27 repeats the app target after its
+          # dependencies); only its first entry counts.
           settings_by_id = {}
+          seen_targets = set()
           for target in targets:
               settings = target["buildSettings"]
+              name = target.get("target") or settings.get("TARGET_NAME", "")
+              if name in seen_targets:
+                  continue
+              seen_targets.add(name)
               settings_by_id.setdefault(settings.get("PRODUCT_BUNDLE_IDENTIFIER", ""), []).append(settings)
 
           def settings_for(bundle, bundle_id):
