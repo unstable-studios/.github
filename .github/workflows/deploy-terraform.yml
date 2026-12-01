@@ -48,9 +48,11 @@ on:
 # Plans and applies get separate groups. A group holds at most one pending
 # run and cancels the older pending one when another queues, so a PR plan
 # queued behind a running plan would cancel a pending apply that shared the
-# group. Applies for one directory still run one at a time and a running
-# apply is never cancelled. A plan no longer waits for an apply to finish, so
-# it waits up to 10 minutes for the state lock instead (-lock-timeout below).
+# group. Applies for one directory still run one at a time, and a running
+# apply is never cancelled; a pending apply can still be replaced by a newer
+# one (GitHub's single-pending rule). A plan and an apply can now run together,
+# so each waits up to 10 minutes for the state lock instead of failing on it
+# (-lock-timeout below).
 # https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency
 concurrency:
   group: terraform-${{ inputs.working-directory }}-${{ inputs.plan-only && 'plan' || 'apply' }}
@@ -107,8 +109,8 @@ jobs:
 
       - name: Terraform plan
         id: plan
-        # -lock-timeout: an apply may hold the state lock, as plans and applies
-        # have separate concurrency groups.
+        # -lock-timeout: plans and applies run together, so either may hold the
+        # state lock. https://developer.hashicorp.com/terraform/cli/commands/apply
         # PLAN_ARGS is split on spaces on purpose: it holds several flags.
         run: |
           read -r -a plan_args <<< "$PLAN_ARGS"
@@ -179,9 +181,9 @@ jobs:
         if: ${{ !inputs.plan-only }}
         run: |
           if [ -n "$DOPPLER_PROJECT" ]; then
-            doppler run -p "$DOPPLER_PROJECT" -c "$DOPPLER_CONFIG" -- terraform apply -auto-approve "$GITHUB_WORKSPACE/tfplan"
+            doppler run -p "$DOPPLER_PROJECT" -c "$DOPPLER_CONFIG" -- terraform apply -lock-timeout=10m -auto-approve "$GITHUB_WORKSPACE/tfplan"
           else
-            terraform apply -auto-approve "$GITHUB_WORKSPACE/tfplan"
+            terraform apply -lock-timeout=10m -auto-approve "$GITHUB_WORKSPACE/tfplan"
           fi
         env:
           DOPPLER_PROJECT: ${{ inputs.doppler-project }}
