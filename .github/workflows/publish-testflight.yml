@@ -30,8 +30,16 @@ name: Publish TestFlight
 # GitHub's xcode-27 runner when it isn't set. It is never the CI pool
 # (RUNS_ON_MACOS): those runners keep their accounts between jobs and run
 # every pull request's build, so a dependency in any of them could leave a
-# process behind that reads the key during a later upload. The job fails
-# early on a CI pool runner (named echo-macaroni-<n>).
+# process behind that reads the key during a later upload. The check-runner
+# job fails before upload starts, so the key is never sent to a CI pool
+# runner: it has no environment and no secrets, runs on GitHub's
+# ubuntu-latest, and allows only the runner upload would use if it is
+# vars.RUNS_ON_MACOS_PUBLISH, the label echo-macos-publish or one of GitHub's
+# own macOS runners. It is an allow list because the pool's runners also
+# carry the default labels (self-hosted, macOS, ARM64). The publish runner's
+# label follows echo-core (ansible/playbooks/echo-macaroni-runner.yml,
+# publish_runner_labels): change both together. Upload repeats a name check
+# on the runner it lands on, as a backstop.
 #
 # A publish runner is one only publish jobs use, one runner per account,
 # outside the CI pool: the keychain list and provisioning profiles are per
@@ -161,8 +169,57 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Runs before upload, on a runner that never holds the key: no environment,
+  # no secrets. GitHub sends a job's secrets to whatever runner it lands on, so
+  # a check inside upload comes too late for a CI pool runner. Pool runners
+  # keep their accounts between jobs and run pull requests' code.
+  # Same runner as the org's other workflows (vars.RUNS_ON, GitHub's
+  # ubuntu-latest when unset): a public repo, which can't see the org variable,
+  # runs it on a hosted runner.
+  check-runner:
+    name: Check the publish runner
+    # Hosted, not vars.RUNS_ON: publishing shouldn't depend on the Linux pool
+    # being up, and this job needs seconds.
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Allow only a publish runner
+        env:
+          # Same expression as upload's runs-on.
+          TARGET: ${{ inputs.runs-on || vars.RUNS_ON_MACOS_PUBLISH || 'xcode-27' }}
+          PUBLISH: ${{ vars.RUNS_ON_MACOS_PUBLISH }}
+          CI_POOL: ${{ vars.RUNS_ON_MACOS }}
+        run: |
+          # GitHub compares labels without regard to case.
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+          target=$(lower "$TARGET")
+          publish=$(lower "$PUBLISH")
+          pool=$(lower "$CI_POOL")
+          # An allow list: the pool's runners also carry the default labels
+          # (self-hosted, macOS, ARM64), so a label that merely isn't the
+          # pool's own can still reach them. Allowed: the org's publish
+          # runner (its variable, or its label), or one of GitHub's own
+          # macOS runners (xcode-27, macos-latest, macos-<n>, with -large or
+          # -xlarge).
+          if [[ -n $pool && $target == "$pool" ]]; then
+            ok=0
+          elif [[ -n $publish && $target == "$publish" ]] ||
+            [[ $target == echo-macos-publish || $target == xcode-27 || $target == macos-latest ]] ||
+            [[ $target =~ ^macos-[0-9]+(-large|-xlarge)?$ ]]; then
+            ok=1
+          else
+            ok=0
+          fi
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::The publish job would run on '$TARGET', which isn't a publish runner: the CI pool runs pull requests' code and shares labels like macOS and self-hosted. Set the org variable RUNS_ON_MACOS_PUBLISH to the publish runner's label (echo-macos-publish), or pass runs-on."
+            exit 1
+          fi
+          echo "'$TARGET' is a publish runner."
+
   upload:
     name: Upload to TestFlight
+    needs: check-runner
     # In the job, not as the input's default, so passing runs-on still wins.
     # vars are the calling repo's. Not RUNS_ON_MACOS: see the top of the file.
     runs-on: ${{ inputs.runs-on || vars.RUNS_ON_MACOS_PUBLISH || 'xcode-27' }}
