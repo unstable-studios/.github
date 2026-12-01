@@ -45,8 +45,14 @@ on:
       DOPPLER_TOKEN:
         required: false
 
+# Plans and applies get separate groups. A group holds at most one pending
+# run and cancels the older pending one when another queues, so a PR plan
+# queued behind a running plan would cancel a pending apply that shared the
+# group. Applies for one directory still run one at a time and are never
+# cancelled; a plan never waits on an apply.
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency
 concurrency:
-  group: terraform-${{ inputs.working-directory }}
+  group: terraform-${{ inputs.working-directory }}-${{ inputs.plan-only && 'plan' || 'apply' }}
   cancel-in-progress: false
 
 jobs:
