@@ -32,11 +32,14 @@ name: Publish TestFlight
 # every pull request's build, so a dependency in any of them could leave a
 # process behind that reads the key during a later upload. The check-runner
 # job fails before upload starts, so the key is never sent to a CI pool
-# runner: it has no environment and no secrets, and compares the runner
-# upload would use with vars.RUNS_ON_MACOS and with the pool's names (see
-# the job). That list follows the pool's naming in unstable-studios/echo-core
-# (ansible/playbooks/echo-macaroni-runner.yml): change both together. Upload
-# repeats the check on the runner it lands on (its name), as a backstop.
+# runner: it has no environment and no secrets, runs on GitHub's
+# ubuntu-latest, and allows only the runner upload would use if it is
+# vars.RUNS_ON_MACOS_PUBLISH, the label echo-macos-publish or one of GitHub's
+# own macOS runners. It is an allow list because the pool's runners also
+# carry the default labels (self-hosted, macOS, ARM64). The publish runner's
+# label follows echo-core (ansible/playbooks/echo-macaroni-runner.yml,
+# publish_runner_labels): change both together. Upload repeats a name check
+# on the runner it lands on, as a backstop.
 #
 # A publish runner is one only publish jobs use, one runner per account,
 # outside the CI pool: the keychain list and provisioning profiles are per
@@ -175,31 +178,44 @@ jobs:
   # runs it on a hosted runner.
   check-runner:
     name: Check the publish runner
-    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    # Hosted, not vars.RUNS_ON: publishing shouldn't depend on the Linux pool
+    # being up, and this job needs seconds.
+    runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions: {}
     steps:
-      - name: Refuse a CI pool runner
+      - name: Allow only a publish runner
         env:
           # Same expression as upload's runs-on.
           TARGET: ${{ inputs.runs-on || vars.RUNS_ON_MACOS_PUBLISH || 'xcode-27' }}
+          PUBLISH: ${{ vars.RUNS_ON_MACOS_PUBLISH }}
           CI_POOL: ${{ vars.RUNS_ON_MACOS }}
         run: |
           # GitHub compares labels without regard to case.
-          target=$(printf '%s' "$TARGET" | tr '[:upper:]' '[:lower:]')
-          pool=$(printf '%s' "$CI_POOL" | tr '[:upper:]' '[:lower:]')
-          # Names the CI pool: the org variable, or what the pool's runners are
-          # called, labeled and grouped (echo-core, runner_labels and
-          # runner_group in echo-macaroni-runner.yml). Not echo-macaroni-publish
-          # or its label, echo-macos-publish: the publish runner is outside the
-          # pool.
-          if [[ -n $pool && $target == "$pool" ]] ||
-            [[ $target =~ ^echo-macaroni-[0-9]+$ ]] ||
-            [[ $target == echo-macos || $target == echo-macaroni || $target == macos-arm64 || $target == private-repos ]]; then
-            echo "::error::The publish job would run on '$TARGET', which names the CI pool. The pool runs pull requests' code. Publish from a runner only publish jobs use (RUNS_ON_MACOS_PUBLISH or the runs-on input)."
+          lower() { printf '%s' "$1" | tr '[:upper:]' '[:lower:]'; }
+          target=$(lower "$TARGET")
+          publish=$(lower "$PUBLISH")
+          pool=$(lower "$CI_POOL")
+          # An allow list: the pool's runners also carry the default labels
+          # (self-hosted, macOS, ARM64), so a label that merely isn't the
+          # pool's own can still reach them. Allowed: the org's publish
+          # runner (its variable, or its label), or one of GitHub's own
+          # macOS runners (xcode-27, macos-latest, macos-<n>, with -large or
+          # -xlarge).
+          if [[ -n $pool && $target == "$pool" ]]; then
+            ok=0
+          elif [[ -n $publish && $target == "$publish" ]] ||
+            [[ $target == echo-macos-publish || $target == xcode-27 || $target == macos-latest ]] ||
+            [[ $target =~ ^macos-[0-9]+(-large|-xlarge)?$ ]]; then
+            ok=1
+          else
+            ok=0
+          fi
+          if [ "$ok" -ne 1 ]; then
+            echo "::error::The publish job would run on '$TARGET', which isn't a publish runner: the CI pool runs pull requests' code and shares labels like macOS and self-hosted. Set the org variable RUNS_ON_MACOS_PUBLISH to the publish runner's label (echo-macos-publish), or pass runs-on."
             exit 1
           fi
-          echo "'$TARGET' doesn't name the CI pool."
+          echo "'$TARGET' is a publish runner."
 
   upload:
     name: Upload to TestFlight
