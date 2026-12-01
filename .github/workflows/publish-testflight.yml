@@ -173,9 +173,6 @@ jobs:
   # no secrets. GitHub sends a job's secrets to whatever runner it lands on, so
   # a check inside upload comes too late for a CI pool runner. Pool runners
   # keep their accounts between jobs and run pull requests' code.
-  # Same runner as the org's other workflows (vars.RUNS_ON, GitHub's
-  # ubuntu-latest when unset): a public repo, which can't see the org variable,
-  # runs it on a hosted runner.
   check-runner:
     name: Check the publish runner
     # Hosted, not vars.RUNS_ON: publishing shouldn't depend on the Linux pool
