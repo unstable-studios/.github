@@ -30,8 +30,13 @@ name: Publish TestFlight
 # GitHub's xcode-27 runner when it isn't set. It is never the CI pool
 # (RUNS_ON_MACOS): those runners keep their accounts between jobs and run
 # every pull request's build, so a dependency in any of them could leave a
-# process behind that reads the key during a later upload. The job fails
-# early on a CI pool runner (named echo-macaroni-<n>).
+# process behind that reads the key during a later upload. The check-runner
+# job fails before upload starts, so the key is never sent to a CI pool
+# runner: it has no environment and no secrets, and compares the runner
+# upload would use with vars.RUNS_ON_MACOS and with the pool's names (see
+# the job). That list follows the pool's naming in unstable-studios/echo-core
+# (ansible/playbooks/echo-macaroni-runner.yml): change both together. Upload
+# repeats the check on the runner it lands on (its name), as a backstop.
 #
 # A publish runner is one only publish jobs use, one runner per account,
 # outside the CI pool: the keychain list and provisioning profiles are per
@@ -161,8 +166,44 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # Runs before upload, on a runner that never holds the key: no environment,
+  # no secrets. GitHub sends a job's secrets to whatever runner it lands on, so
+  # a check inside upload comes too late for a CI pool runner. Pool runners
+  # keep their accounts between jobs and run pull requests' code.
+  # Same runner as the org's other workflows (vars.RUNS_ON, GitHub's
+  # ubuntu-latest when unset): a public repo, which can't see the org variable,
+  # runs it on a hosted runner.
+  check-runner:
+    name: Check the publish runner
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Refuse a CI pool runner
+        env:
+          # Same expression as upload's runs-on.
+          TARGET: ${{ inputs.runs-on || vars.RUNS_ON_MACOS_PUBLISH || 'xcode-27' }}
+          CI_POOL: ${{ vars.RUNS_ON_MACOS }}
+        run: |
+          # GitHub compares labels without regard to case.
+          target=$(printf '%s' "$TARGET" | tr '[:upper:]' '[:lower:]')
+          pool=$(printf '%s' "$CI_POOL" | tr '[:upper:]' '[:lower:]')
+          # Names the CI pool: the org variable, or what the pool's runners are
+          # called, labeled and grouped (echo-core, runner_labels and
+          # runner_group in echo-macaroni-runner.yml). Not echo-macaroni-publish
+          # or its label, echo-macos-publish: the publish runner is outside the
+          # pool.
+          if [[ -n $pool && $target == "$pool" ]] ||
+            [[ $target =~ ^echo-macaroni-[0-9]+$ ]] ||
+            [[ $target == echo-macos || $target == echo-macaroni || $target == macos-arm64 || $target == private-repos ]]; then
+            echo "::error::The publish job would run on '$TARGET', which names the CI pool. The pool runs pull requests' code. Publish from a runner only publish jobs use (RUNS_ON_MACOS_PUBLISH or the runs-on input)."
+            exit 1
+          fi
+          echo "'$TARGET' doesn't name the CI pool."
+
   upload:
     name: Upload to TestFlight
+    needs: check-runner
     # In the job, not as the input's default, so passing runs-on still wins.
     # vars are the calling repo's. Not RUNS_ON_MACOS: see the top of the file.
     runs-on: ${{ inputs.runs-on || vars.RUNS_ON_MACOS_PUBLISH || 'xcode-27' }}
