@@ -516,7 +516,9 @@ jobs:
                   # The archived bundle's file name tells twins apart when
                   # their products are named differently.
                   name = os.path.basename(bundle)
-                  candidates = [c for c in candidates if c.get("FULL_PRODUCT_NAME") == name]
+                  matching = [c for c in candidates if c.get("FULL_PRODUCT_NAME") == name]
+                  if matching:
+                      candidates = matching
               if len(candidates) > 1:
                   names = ", ".join(sorted(c.get("TARGET_NAME", "?") for c in candidates))
                   fail(f"More than one target in {os.environ['PROJECT']} builds {os.path.basename(bundle)} with bundle identifier {bundle_id}: {names}. Give each target its own bundle identifier or product name, so the job can tell which entitlements file belongs to the archived bundle.")
