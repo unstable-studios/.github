@@ -502,10 +502,25 @@ jobs:
           except ValueError:
               print("xcodebuild stdout:\n" + shown, file=sys.stderr)
               fail("xcodebuild -showBuildSettings printed JSON that doesn't parse.")
+          # Every target's settings by bundle id, in a list: two targets can
+          # share an id (a macOS twin, a variant), and picking the first
+          # would sign a bundle with another target's entitlements.
           settings_by_id = {}
           for target in targets:
               settings = target["buildSettings"]
-              settings_by_id.setdefault(settings.get("PRODUCT_BUNDLE_IDENTIFIER", ""), settings)
+              settings_by_id.setdefault(settings.get("PRODUCT_BUNDLE_IDENTIFIER", ""), []).append(settings)
+
+          def settings_for(bundle, bundle_id):
+              candidates = settings_by_id.get(bundle_id, [])
+              if len(candidates) > 1:
+                  # The archived bundle's file name tells twins apart when
+                  # their products are named differently.
+                  name = os.path.basename(bundle)
+                  candidates = [c for c in candidates if c.get("FULL_PRODUCT_NAME") == name]
+              if len(candidates) > 1:
+                  names = ", ".join(sorted(c.get("TARGET_NAME", "?") for c in candidates))
+                  fail(f"More than one target in {os.environ['PROJECT']} builds {os.path.basename(bundle)} with bundle identifier {bundle_id}: {names}. Give each target its own bundle identifier or product name, so the job can tell which entitlements file belongs to the archived bundle.")
+              return candidates[0] if candidates else None
 
           def expand(value, settings):
               if isinstance(value, str):
@@ -550,7 +565,7 @@ jobs:
           for bundle in bundles:
               with open(os.path.join(bundle, "Info.plist"), "rb") as f:
                   bundle_id = plistlib.load(f)["CFBundleIdentifier"]
-              settings = settings_by_id.get(bundle_id)
+              settings = settings_for(bundle, bundle_id)
               if settings is None:
                   fail(f"No target in {os.environ['PROJECT']} has bundle identifier {bundle_id} ({os.path.basename(bundle)}).")
               source = settings.get("CODE_SIGN_ENTITLEMENTS", "")
