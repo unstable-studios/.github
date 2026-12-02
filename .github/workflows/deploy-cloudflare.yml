@@ -200,14 +200,17 @@ jobs:
           # A Worker that doesn't exist yet has no secrets. Any other failure
           # (a transient API error) fails the deploy, except in warn mode,
           # which must never block it.
-          if ! LISTED=$(pnpm exec wrangler secret list --format json 2>&1); then
-            if echo "$LISTED" | grep -qi 'not found\|could not be found'; then
+          # stderr (wrangler's config warnings) stays out of the JSON on stdout.
+          ERR=$(mktemp "$RUNNER_TEMP/wrangler-secret-list.XXXXXX")
+          trap 'rm -f -- "$ERR"' EXIT
+          if ! LISTED=$(pnpm exec wrangler secret list --format json 2>"$ERR"); then
+            if grep -Eqi 'Worker ".*".* not found|could not be found' "$ERR"; then
               LISTED='[]'
             elif [ "$EXTRA_MODE" = warn ]; then
-              echo "::warning::Couldn't list the Worker's secrets, so they weren't compared with Doppler."
+              echo "::warning::Couldn't list the Worker's secrets, so they weren't compared with Doppler: $(tr '\n' ' ' < "$ERR")"
               exit 0
             else
-              echo "::error::Couldn't list the Worker's secrets (wrangler secret list failed)."
+              echo "::error::Couldn't list the Worker's secrets: $(tr '\n' ' ' < "$ERR")"
               exit 1
             fi
           fi
