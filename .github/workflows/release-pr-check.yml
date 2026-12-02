@@ -7,18 +7,37 @@ on:
         description: "Path to .release-please-manifest.json"
         type: string
         default: ".release-please-manifest.json"
+      release-app-login:
+        description: "Login of the GitHub App that opens the caller's release PRs, such as dragonfoot-studios-release[bot]"
+        type: string
+        default: "unstable-studios-release[bot]"
 
 jobs:
   validate:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
-    # A release PR is one the release app opened, from a release-please branch
-    # of this repository. A branch name alone is not enough: anyone who can open
-    # a PR can pick one, and a skipped required check counts as passing.
-    if: >-
-      contains(fromJSON('["unstable-studios-release[bot]","release-please[bot]"]'), github.event.pull_request.user.login)
-      && startsWith(github.event.pull_request.head.ref, 'release-please')
-      && github.event.pull_request.head.repo.full_name == github.repository
     steps:
+      # A release PR is one the release app opened, from a release-please branch
+      # of this repository. A branch name alone is not enough: anyone who can open
+      # a PR can pick one, and a skipped required check counts as passing. So
+      # this fails, rather than skips, when a caller with a weaker condition
+      # calls it for any other PR.
+      - name: Check this is a release PR
+        env:
+          IS_RELEASE_PR: >-
+            ${{ (github.event.pull_request.user.login == inputs.release-app-login
+            || github.event.pull_request.user.login == 'release-please[bot]')
+            && startsWith(github.event.pull_request.head.ref, 'release-please')
+            && github.event.pull_request.head.repo.full_name == github.repository }}
+          AUTHOR: ${{ github.event.pull_request.user.login }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          APP_LOGIN: ${{ inputs.release-app-login }}
+        run: |
+          if [ "$IS_RELEASE_PR" != true ]; then
+            echo "::error::Not a release PR: author '$AUTHOR' (expected '$APP_LOGIN'), branch '$HEAD_REF', head repo '$HEAD_REPO'. Run full CI for it; call release-pr-check.yml only for release PRs."
+            exit 1
+          fi
+
       - uses: actions/checkout@v7
 
       - name: Validate manifest exists

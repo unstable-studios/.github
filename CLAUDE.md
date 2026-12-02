@@ -21,7 +21,7 @@ README.md              # Usage docs and examples
 - Concurrency: CI jobs cancel in-progress; deploy/release jobs do not
 - All user-controlled inputs (PR titles, branch names) are passed via `env:` variables, never interpolated directly in `run:` blocks
 - Doppler integration is opt-in via `doppler-project` input
-- Release PRs skip full CI and use `release-pr-check.yml` instead. A release PR is identified by author (`github.event.pull_request.user.login` is the release app's bot), head branch prefix `release-please` and `head.repo.full_name == github.repository`, never by branch name alone
+- Release PRs skip full CI and use `release-pr-check.yml` instead. A release PR is identified by author (`github.event.pull_request.user.login` is the release app's bot, `release-app-login` in `release-pr-check.yml`), head branch prefix `release-please` and `head.repo.full_name == github.repository`, never by branch name alone
 
 ## Editing Workflows
 
