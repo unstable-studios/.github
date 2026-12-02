@@ -55,6 +55,10 @@ on:
         description: "Regex pattern for Doppler keys to exclude from Wrangler sync (e.g. CI-only keys)"
         type: string
         default: "^(DOPPLER_|CLOUDFLARE_|GH_|AWS_)"
+      extra-worker-secrets:
+        description: "What to do with Worker secrets that are not in the Doppler config after the sync (needs sync-doppler-secrets): fail (list the names and fail before deploy), warn (list the names and continue) or prune (list the names, then delete them; deletes production secrets, so opt in knowingly)."
+        type: string
+        default: "fail"
       registry-url:
         description: "npm registry URL for authentication (e.g. https://npm.pkg.github.com for GitHub Packages)"
         type: string
@@ -168,6 +172,64 @@ jobs:
           DOPPLER_CONFIG: ${{ inputs.doppler-config }}
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
           EXCLUDE_PATTERN: ${{ inputs.doppler-exclude-keys }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      # `wrangler secret bulk` only adds and updates, so a key that leaves the
+      # Doppler config stays bound to the Worker. Compare names only; values are
+      # never read (`wrangler secret list` returns names and types).
+      - name: Check Worker secrets against Doppler
+        if: inputs.sync-doppler-secrets && inputs.doppler-project != ''
+        shell: bash
+        run: |
+          case "$EXTRA_MODE" in
+            fail | warn | prune) ;;
+            *)
+              echo "::error::extra-worker-secrets must be fail, warn or prune, not '$EXTRA_MODE'"
+              exit 1
+              ;;
+          esac
+
+          # Names the sync pushes as secrets (masked, not excluded)
+          EXPECTED=$(doppler secrets --json -p "$DOPPLER_PROJECT" -c "$DOPPLER_CONFIG" | jq -c --arg exclude "$EXCLUDE_PATTERN" '
+            [to_entries[]
+             | select(if ($exclude | length) > 0 then (.key | test($exclude) | not) else true end)
+             | select(.value.computedVisibility == "masked")
+             | .key]')
+
+          DEPLOYED=$(pnpm exec wrangler secret list --format json | jq -c '[.[].name]')
+
+          EXTRA=$(jq -n -r --argjson deployed "$DEPLOYED" --argjson expected "$EXPECTED" '$deployed - $expected | sort | .[]')
+          if [ -z "$EXTRA" ]; then
+            echo "Worker secrets match the Doppler config."
+            exit 0
+          fi
+
+          echo "Worker secrets that are not in the Doppler config ($DOPPLER_PROJECT/$DOPPLER_CONFIG):"
+          while IFS= read -r name; do
+            echo "  - $name"
+          done <<< "$EXTRA"
+
+          case "$EXTRA_MODE" in
+            fail)
+              echo "::error::The Worker holds secrets that are not in the Doppler config (names above). Delete each with 'wrangler secret delete <NAME>' if it is stale, or add it to Doppler; set extra-worker-secrets to warn or prune to change this check."
+              exit 1
+              ;;
+            warn)
+              echo "::warning::The Worker holds secrets that are not in the Doppler config (names in the log)."
+              ;;
+            prune)
+              while IFS= read -r name; do
+                pnpm exec wrangler secret delete "$name" < /dev/null
+              done <<< "$EXTRA"
+              ;;
+          esac
+        env:
+          DOPPLER_PROJECT: ${{ inputs.doppler-project }}
+          DOPPLER_CONFIG: ${{ inputs.doppler-config }}
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+          EXCLUDE_PATTERN: ${{ inputs.doppler-exclude-keys }}
+          EXTRA_MODE: ${{ inputs.extra-worker-secrets }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
 

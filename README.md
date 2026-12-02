@@ -118,6 +118,14 @@ jobs:
     secrets: inherit
 ```
 
+With `sync-doppler-secrets: true`, `deploy-cloudflare.yml` also compares the Worker's secrets with the Doppler config, because `wrangler secret bulk` only adds and updates: a key that leaves Doppler stays bound to the Worker. After the sync it lists `wrangler secret list` against the config's masked keys (minus `doppler-exclude-keys`) and handles the extras by name, never by value. `extra-worker-secrets` picks what happens:
+
+- `fail` (default): print the names and fail before the deploy. Delete each stale one with `wrangler secret delete <NAME>`, or add it to Doppler.
+- `warn`: print the names and continue.
+- `prune`: print the names, then delete them from the Worker. Only for callers that accept production secrets being removed; nothing prunes unless you set it. Anything set outside Doppler, such as in a `pre-deploy-script`, counts as an extra, so use `warn` there.
+
+The check looks at the Worker in the wrangler config of `working-directory`, the one the sync writes to.
+
 ### Cloudflare PR Preview
 
 Uploads a Worker version without deploying it, then posts (and updates on each
