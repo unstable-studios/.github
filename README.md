@@ -33,15 +33,23 @@ on:
 jobs:
   # Skip full CI for release PRs — just validate the PR itself
   release-check:
-    if: startsWith(github.head_ref, 'release-please') || github.actor == 'release-please[bot]'
+    if: >-
+      contains(fromJSON('["unstable-studios-release[bot]","release-please[bot]"]'), github.event.pull_request.user.login)
+      && startsWith(github.event.pull_request.head.ref, 'release-please')
+      && github.event.pull_request.head.repo.full_name == github.repository
     uses: unstable-studios/.github/.github/workflows/release-pr-check.yml@main
 
   # Full CI for everything else
   ci:
-    if: "!startsWith(github.head_ref, 'release-please') && github.actor != 'release-please[bot]'"
+    if: >-
+      !(contains(fromJSON('["unstable-studios-release[bot]","release-please[bot]"]'), github.event.pull_request.user.login)
+      && startsWith(github.event.pull_request.head.ref, 'release-please')
+      && github.event.pull_request.head.repo.full_name == github.repository)
     uses: unstable-studios/.github/.github/workflows/ci.yml@main
     secrets: inherit
 ```
+
+A PR counts as a release PR only when all three hold: the release app (or `release-please[bot]`) opened it, its head branch starts with `release-please`, and the branch is in this repository, not a fork. Never decide on the branch name alone: anyone who can open a PR can name a branch `release-please-x`, and a skipped required check counts as passing. Use `github.event.pull_request.user.login`, not `github.actor`, which is whoever triggered the run (a re-run, for one). The same condition gates `release-pr-check.yml`'s own job.
 
 `release-pr-check.yml` passes a title that is `chore(release): …`, or `chore: release …` with any scope or none. That covers release-please's default (`chore(main): release 1.12.0`) and the patterns the org's repos set: `chore: release ${version}`, `chore(release): ${version}` and `chore(${component}): release ${version}`.
 
@@ -396,7 +404,7 @@ jobs:
 - **Runner**: All workflows respect `vars.RUNS_ON`, defaulting to `ubuntu-latest`, except the `check-runner` job of `publish-testflight.yml`, which always runs on `ubuntu-latest` so publishing doesn't depend on the Linux pool. It's set at the org level for private repos (`unstable-studios/echo-core`, decision 0007). `ci-apple.yml` needs a Mac and uses `vars.RUNS_ON_MACOS` the same way. `publish-testflight.yml` uses `vars.RUNS_ON_MACOS_PUBLISH`, a runner only publish jobs use, and takes a `runs-on` input to override it.
 - **Caching**: the pnpm store and Terraform plugin caches use GitHub's cache on GitHub-hosted runners only (`if: runner.environment == 'github-hosted'`). On self-hosted runners (echo-turbine) uploading to GitHub's cache took minutes per job; there, pnpm 11+ share a store on the host, and pnpm 10 keeps its store in the job's pod and downloads its packages every job (unstable-studios/echo-core#449). Follow the same rule for new `actions/cache` steps and `setup-*` `cache:` inputs.
 - **Concurrency**: CI cancels in-progress; deploys and releases do not.
-- **Release PRs**: Use `release-pr-check.yml` instead of full CI — the code has already passed CI on the constituent commits.
+- **Release PRs**: Use `release-pr-check.yml` instead of full CI — the code has already passed CI on the constituent commits. Identify a release PR by its author, branch prefix and source repository together (see Usage), never by branch name alone.
 - **Secrets**: Use `secrets: inherit` to pass all secrets from the caller. Doppler integration is opt-in via `doppler-project` input.
 - **Conventional commits**: Enforced via `commitlint.yml`. Repos should have `@commitlint/config-conventional` as a dev dependency.
 - **Database migrations**: Use [Drizzle ORM](https://orm.drizzle.team/) with `drizzle-kit` for D1 schema management. Define schema in TypeScript, generate migrations with `drizzle-kit generate`, and run them in CI via the `migration-command` input on `deploy-cloudflare.yml`. This replaces hand-written SQL migrations and `wrangler d1 migrations apply`.
