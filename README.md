@@ -9,7 +9,7 @@ Org-level reusable GitHub Actions workflows for Unstable Studios.
 | [`ci.yml`](.github/workflows/ci.yml) | Lint, typecheck, build, test | `node-version`, `enable-matrix`, `doppler-project`, scripts |
 | [`ci-apple.yml`](.github/workflows/ci-apple.yml) | Run an Apple app's test script on a Mac with Xcode | `script`, `matrix`, `pull-request-matrix` |
 | [`release-please.yml`](.github/workflows/release-please.yml) | Automated versioning and changelogs | `config-file`, `manifest-file`, `mark-latest`, `environment` |
-| [`release-pr-check.yml`](.github/workflows/release-pr-check.yml) | Lightweight gate for release PRs (skip full CI) | `manifest-file` |
+| [`release-pr-check.yml`](.github/workflows/release-pr-check.yml) | Lightweight gate for release PRs (skip full CI) | `manifest-file`, `release-app-login` |
 | [`commitlint.yml`](.github/workflows/commitlint.yml) | Conventional commit enforcement | `config-file`, `registry-url` |
 | [`publish-npm.yml`](.github/workflows/publish-npm.yml) | Publish to GitHub Packages | `package-filter`, `registry-url` |
 | [`deploy-cloudflare.yml`](.github/workflows/deploy-cloudflare.yml) | Workers deploy + migrations | `migration-command`, `doppler-project`, scripts |
@@ -49,7 +49,13 @@ jobs:
     secrets: inherit
 ```
 
-A PR counts as a release PR only when all three hold: the release app (or `release-please[bot]`) opened it, its head branch starts with `release-please`, and the branch is in this repository, not a fork. Never decide on the branch name alone: anyone who can open a PR can name a branch `release-please-x`, and a skipped required check counts as passing. Use `github.event.pull_request.user.login`, not `github.actor`, which is whoever triggered the run (a re-run, for one). The same condition gates `release-pr-check.yml`'s own job.
+A PR counts as a release PR only when all three hold: the release app (or `release-please[bot]`) opened it, its head branch starts with `release-please`, and the branch is in this repository, not a fork. Never decide on the branch name alone: anyone who can open a PR can name a branch `release-please-x`, and a skipped required check counts as passing. Use `github.event.pull_request.user.login`, not `github.actor`, which is whoever triggered the run (a re-run, for one). `release-pr-check.yml` checks the same condition itself and fails, rather than skips, when called for any other PR, so a caller with a weaker condition gets a red check instead of a silent pass. A repo whose release PRs come from another app passes its login, and uses it in its own conditions too:
+
+```yaml
+    uses: unstable-studios/.github/.github/workflows/release-pr-check.yml@main
+    with:
+      release-app-login: dragonfoot-studios-release[bot]
+```
 
 `release-pr-check.yml` passes a title that is `chore(release): …`, or `chore: release …` with any scope or none. That covers release-please's default (`chore(main): release 1.12.0`) and the patterns the org's repos set: `chore: release ${version}`, `chore(release): ${version}` and `chore(${component}): release ${version}`.
 
