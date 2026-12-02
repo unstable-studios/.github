@@ -232,8 +232,20 @@ jobs:
             exit 1
           }
 
-          # Captured, not piped, so a jq error (such as a missing sync output)
-          # fails the step instead of passing as "no extras".
+          # The runner drops an output that contains a secret value ("Skip
+          # output ... may contain secret"), so the names can be missing.
+          if ! jq -e 'type == "array"' <<< "${SENT:-null}" > /dev/null 2>&1; then
+            MSG="The sync step's secret-names output is missing or not a JSON array, so the Worker's secrets weren't compared with Doppler."
+            if [ "$EXTRA_MODE" = warn ]; then
+              echo "::warning::$MSG"
+              exit 0
+            fi
+            echo "::error::$MSG"
+            exit 1
+          fi
+
+          # Captured, not piped, so a jq error fails the step instead of
+          # passing as "no extras".
           EXTRA=$(jq -cn --argjson deployed "$DEPLOYED" --argjson sent "$SENT" '$deployed - $sent | sort')
           if [ "$EXTRA" = "[]" ]; then
             echo "Every Worker secret was synced as a secret."
@@ -292,9 +304,17 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
 
-      # After the deploy: each `wrangler secret delete` makes a new version
-      # from the live code, so deleting before a deploy that then fails would
-      # leave the old code without a secret it may still read.
+      - name: Post-deploy
+        if: inputs.post-deploy-script != ''
+        run: ${{ inputs.post-deploy-script }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      # After the deploy and Post-deploy: each `wrangler secret delete` makes a
+      # new version from the live code, so deleting before a deploy that then
+      # fails would leave the old code without a secret it may still read, and
+      # a failed delete doesn't skip Post-deploy after a good deploy.
       - name: Prune Worker secrets
         if: inputs.extra-worker-secrets == 'prune' && steps.check-secrets.outputs.extra != ''
         shell: bash
@@ -306,13 +326,6 @@ jobs:
           done <<< "$NAMES"
         env:
           EXTRA: ${{ steps.check-secrets.outputs.extra }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
-
-      - name: Post-deploy
-        if: inputs.post-deploy-script != ''
-        run: ${{ inputs.post-deploy-script }}
-        env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
 

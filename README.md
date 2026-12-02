@@ -120,16 +120,16 @@ jobs:
 
 With `sync-doppler-secrets: true`, `deploy-cloudflare.yml` also compares the Worker's secrets with what the sync sent, because `wrangler secret bulk` only adds and updates: a key that leaves Doppler stays bound to the Worker. After the sync it lists `wrangler secret list` against the names the sync pushed as secrets (the config's masked keys, minus `doppler-exclude-keys`) and handles the extras by name, never by value. A Worker that doesn't exist yet has none. `extra-worker-secrets` picks what happens; any other value fails the job, even with sync off:
 
-- `warn` (default): print the names as a warning annotation and continue, so no caller's deploy breaks.
+- `warn` (default): print the names as a warning annotation and continue, so no caller's deploy breaks. If the check can't run (the secret list or the sync's names can't be read), it warns and continues too.
 - `fail`: print the names and fail before the deploy. Delete each stale one with `wrangler secret delete <NAME>`, or add it to Doppler as a masked key.
-- `prune`: print the names, then delete them from the Worker after a successful deploy (each delete makes a new version from the live code, so it never strips a secret from code a failed deploy left running). Only for callers that accept production secrets being removed; nothing prunes unless you set it.
+- `prune`: print the names, then delete them from the Worker after a successful deploy and `post-deploy-script` (each delete makes a new version from the live code, so it never strips a secret from code a failed deploy left running). Only for callers that accept production secrets being removed; nothing prunes unless you set it.
 
 Everything not synced as a secret counts as extra, not only keys removed from Doppler:
-- a secret set outside Doppler, such as by hand or in a `pre-deploy-script`, or one whose name matches `doppler-exclude-keys`;
+- a secret set outside Doppler, such as by hand or in a `pre-deploy-script`, or one whose name matches `doppler-exclude-keys`. The workflow can't tell which names a `pre-deploy-script` sets, so don't use `fail` or `prune` in a repo that sets secrets outside Doppler: `prune` would delete them from the live Worker after every deploy;
 - a key with restricted visibility in Doppler (the sync sends only masked keys);
 - a key changed from masked to unmasked: the sync now passes it as `--var`, so the old secret of that name is extra. Delete that secret by hand before the deploy, since `prune` runs only after a successful one.
 
-The check looks at the Worker in the wrangler config of `working-directory`, the one the sync writes to.
+The sync, the check and the prune act on the top-level Worker in the wrangler config of `working-directory`. None of them pass `--env`, so with a `wrangler-command` that deploys `--env X` they act on a different Worker than the one deployed: keep `extra-worker-secrets: warn` there.
 
 ### Cloudflare PR Preview
 
