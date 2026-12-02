@@ -11,9 +11,13 @@ on:
 jobs:
   validate:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    # A release PR is one the release app opened, from a release-please branch
+    # of this repository. A branch name alone is not enough: anyone who can open
+    # a PR can pick one, and a skipped required check counts as passing.
     if: >-
-      startsWith(github.head_ref, 'release-please')
-      || github.actor == 'release-please[bot]'
+      contains(fromJSON('["unstable-studios-release[bot]","release-please[bot]"]'), github.event.pull_request.user.login)
+      && startsWith(github.event.pull_request.head.ref, 'release-please')
+      && github.event.pull_request.head.repo.full_name == github.repository
     steps:
       - uses: actions/checkout@v7
 
