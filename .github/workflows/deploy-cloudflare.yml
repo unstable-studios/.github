@@ -56,7 +56,7 @@ on:
         type: string
         default: "^(DOPPLER_|CLOUDFLARE_|GH_|AWS_)"
       extra-worker-secrets:
-        description: "What to do with Worker secrets that are not in the Doppler config after the sync (needs sync-doppler-secrets): warn (list the names as a warning and continue), fail (list the names and fail before deploy) or prune (list the names, then delete them; deletes production secrets, so opt in knowingly)."
+        description: "What to do with Worker secrets the Doppler sync did not send as secrets (needs sync-doppler-secrets): warn (list the names as a warning and continue), fail (list the names and fail before deploy) or prune (list the names, then delete them after a successful deploy; deletes production secrets, so opt in knowingly)."
         type: string
         default: "warn"
       registry-url:
@@ -86,6 +86,20 @@ jobs:
       run:
         working-directory: ${{ inputs.working-directory }}
     steps:
+      # Checked even with sync off, so a typo fails instead of doing nothing.
+      - name: Check extra-worker-secrets
+        working-directory: ${{ runner.temp }}
+        run: |
+          case "$EXTRA_MODE" in
+            fail | warn | prune) ;;
+            *)
+              echo "::error::extra-worker-secrets must be fail, warn or prune, not '$EXTRA_MODE'"
+              exit 1
+              ;;
+          esac
+        env:
+          EXTRA_MODE: ${{ inputs.extra-worker-secrets }}
+
       - uses: actions/checkout@v7
 
       # Shared setup: setup-node -> packageManager-aware pnpm version
@@ -136,6 +150,7 @@ jobs:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
 
       - name: Sync Doppler to Wrangler
+        id: sync
         if: inputs.sync-doppler-secrets && inputs.doppler-project != ''
         shell: bash
         run: |
@@ -154,6 +169,10 @@ jobs:
               | select(.value.computedVisibility == "masked")
               | .value = .value.computed
             )')
+
+          # Names only, for the Worker secrets check.
+          SECRET_NAMES=$(echo "$SECRETS" | jq -c 'keys')
+          echo "secret-names=$SECRET_NAMES" >> "$GITHUB_OUTPUT"
 
           # Push masked values as wrangler secrets
           if [ "$(echo "$SECRETS" | jq 'length')" -gt 0 ]; then
@@ -176,35 +195,25 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
 
       # `wrangler secret bulk` only adds and updates, so a key that leaves the
-      # Doppler config stays bound to the Worker. Compare names only; values are
-      # never read (`wrangler secret list` returns names and types).
+      # Doppler config stays bound to the Worker. Compares the Worker's secret
+      # names with the names the sync step sent as secrets; values are never
+      # read (`wrangler secret list` returns names and types). `fail` stops
+      # here, before the deploy; `prune` deletes in "Prune Worker secrets",
+      # after it.
       - name: Check Worker secrets against Doppler
+        id: check-secrets
         if: inputs.sync-doppler-secrets && inputs.doppler-project != ''
         shell: bash
         run: |
-          case "$EXTRA_MODE" in
-            fail | warn | prune) ;;
-            *)
-              echo "::error::extra-worker-secrets must be fail, warn or prune, not '$EXTRA_MODE'"
-              exit 1
-              ;;
-          esac
-
-          # Names the sync pushes as secrets (masked, not excluded)
-          EXPECTED=$(doppler secrets --json -p "$DOPPLER_PROJECT" -c "$DOPPLER_CONFIG" | jq -c --arg exclude "$EXCLUDE_PATTERN" '
-            [to_entries[]
-             | select(if ($exclude | length) > 0 then (.key | test($exclude) | not) else true end)
-             | select(.value.computedVisibility == "masked")
-             | .key]')
-
-          # A Worker that doesn't exist yet has no secrets. Any other failure
-          # (a transient API error) fails the deploy, except in warn mode,
-          # which must never block it.
-          # stderr (wrangler's config warnings) stays out of the JSON on stdout.
+          # A Worker that doesn't exist yet has no secrets. Newer wrangler says
+          # 'Worker "<name>" not found', older ones pass on API code 10007. Any
+          # other failure fails the deploy, except in warn mode, which must
+          # never block it. stderr (wrangler's config warnings) stays out of the
+          # JSON on stdout.
           ERR=$(mktemp "$RUNNER_TEMP/wrangler-secret-list.XXXXXX")
           trap 'rm -f -- "$ERR"' EXIT
           if ! LISTED=$(pnpm exec wrangler secret list --format json 2>"$ERR"); then
-            if grep -Eqi 'Worker ".*".* not found|could not be found' "$ERR"; then
+            if grep -Eqi 'Worker ".*".* not found|could not be found|\[code: 10007\]' "$ERR"; then
               LISTED='[]'
             elif [ "$EXTRA_MODE" = warn ]; then
               echo "::warning::Couldn't list the Worker's secrets, so they weren't compared with Doppler: $(tr '\n' ' ' < "$ERR")"
@@ -223,36 +232,34 @@ jobs:
             exit 1
           }
 
-          EXTRA=$(jq -n -r --argjson deployed "$DEPLOYED" --argjson expected "$EXPECTED" '$deployed - $expected | sort | .[]')
-          if [ -z "$EXTRA" ]; then
-            echo "Worker secrets match the Doppler config."
+          # Captured, not piped, so a jq error (such as a missing sync output)
+          # fails the step instead of passing as "no extras".
+          EXTRA=$(jq -cn --argjson deployed "$DEPLOYED" --argjson sent "$SENT" '$deployed - $sent | sort')
+          if [ "$EXTRA" = "[]" ]; then
+            echo "Every Worker secret was synced as a secret."
             exit 0
           fi
 
-          echo "Worker secrets that are not in the Doppler config ($DOPPLER_PROJECT/$DOPPLER_CONFIG):"
-          while IFS= read -r name; do
-            echo "  - $name"
-          done <<< "$EXTRA"
+          echo "Worker secrets not synced as secrets from Doppler ($DOPPLER_PROJECT/$DOPPLER_CONFIG):"
+          jq -r '.[] | "  - " + .' <<< "$EXTRA"
 
           case "$EXTRA_MODE" in
             fail)
-              echo "::error::The Worker holds secrets that are not in the Doppler config (names above). Delete each with 'wrangler secret delete <NAME>' if it is stale, or add it to Doppler; set extra-worker-secrets to warn or prune to change this check."
+              echo "::error::Worker secrets not synced as secrets (names above). Delete each with 'wrangler secret delete <NAME>' if it is stale, or add it to Doppler as a masked key; set extra-worker-secrets to warn or prune to change this check."
               exit 1
               ;;
             warn)
-              echo "::warning::The Worker holds secrets that are not in the Doppler config (names in the log)."
+              echo "::warning::Worker secrets not synced as secrets (names in the log)."
               ;;
             prune)
-              while IFS= read -r name; do
-                pnpm exec wrangler secret delete "$name" < /dev/null
-              done <<< "$EXTRA"
+              echo "extra=$EXTRA" >> "$GITHUB_OUTPUT"
+              echo "They are deleted after a successful deploy."
               ;;
           esac
         env:
+          SENT: ${{ steps.sync.outputs.secret-names }}
           DOPPLER_PROJECT: ${{ inputs.doppler-project }}
           DOPPLER_CONFIG: ${{ inputs.doppler-config }}
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-          EXCLUDE_PATTERN: ${{ inputs.doppler-exclude-keys }}
           EXTRA_MODE: ${{ inputs.extra-worker-secrets }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -284,6 +291,23 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+
+      # After the deploy: each `wrangler secret delete` makes a new version
+      # from the live code, so deleting before a deploy that then fails would
+      # leave the old code without a secret it may still read.
+      - name: Prune Worker secrets
+        if: inputs.extra-worker-secrets == 'prune' && steps.check-secrets.outputs.extra != ''
+        shell: bash
+        run: |
+          NAMES=$(jq -r '.[]' <<< "$EXTRA")
+          while IFS= read -r name; do
+            echo "Deleting Worker secret $name"
+            pnpm exec wrangler secret delete "$name" < /dev/null
+          done <<< "$NAMES"
+        env:
+          EXTRA: ${{ steps.check-secrets.outputs.extra }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
 
       - name: Post-deploy
         if: inputs.post-deploy-script != ''
