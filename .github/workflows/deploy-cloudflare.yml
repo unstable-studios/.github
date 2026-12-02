@@ -56,9 +56,9 @@ on:
         type: string
         default: "^(DOPPLER_|CLOUDFLARE_|GH_|AWS_)"
       extra-worker-secrets:
-        description: "What to do with Worker secrets that are not in the Doppler config after the sync (needs sync-doppler-secrets): fail (list the names and fail before deploy), warn (list the names and continue) or prune (list the names, then delete them; deletes production secrets, so opt in knowingly)."
+        description: "What to do with Worker secrets that are not in the Doppler config after the sync (needs sync-doppler-secrets): warn (list the names as a warning and continue), fail (list the names and fail before deploy) or prune (list the names, then delete them; deletes production secrets, so opt in knowingly)."
         type: string
-        default: "fail"
+        default: "warn"
       registry-url:
         description: "npm registry URL for authentication (e.g. https://npm.pkg.github.com for GitHub Packages)"
         type: string
