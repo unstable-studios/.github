@@ -122,7 +122,7 @@ With `sync-doppler-secrets: true`, `deploy-cloudflare.yml` also compares the Wor
 
 - `fail` (default): print the names and fail before the deploy. Delete each stale one with `wrangler secret delete <NAME>`, or add it to Doppler.
 - `warn`: print the names and continue.
-- `prune`: print the names, then delete them from the Worker. Only for callers that accept production secrets being removed; nothing prunes unless you set it. Anything set outside Doppler, such as in a `pre-deploy-script`, counts as an extra, so use `warn` there.
+- `prune`: print the names, then delete them from the Worker. Only for callers that accept production secrets being removed; nothing prunes unless you set it. The delete runs before the deploy and each one creates a new Worker version, so the running code loses the secret first: only prune secrets nothing reads. Anything set outside Doppler, such as in a `pre-deploy-script`, counts as an extra, so use `warn` there.
 
 The check looks at the Worker in the wrangler config of `working-directory`, the one the sync writes to.
 
