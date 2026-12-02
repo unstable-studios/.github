@@ -136,6 +136,10 @@ jobs:
         shell: bash
         run: |
           # shellcheck disable=SC2016
+          # The unmasked values go to a private file under RUNNER_TEMP (per runner
+          # instance), removed by the last step even if the deploy fails.
+          VAR_ARGS_FILE=$(mktemp "$RUNNER_TEMP/wrangler-var-args.XXXXXX")
+          echo "WRANGLER_VAR_ARGS_FILE=$VAR_ARGS_FILE" >> "$GITHUB_ENV"
           # Fetch all Doppler secrets with metadata
           ALL=$(doppler secrets --json -p "$DOPPLER_PROJECT" -c "$DOPPLER_CONFIG")
 
@@ -158,7 +162,7 @@ jobs:
             | map(select(if ($exclude | length) > 0 then (.key | test($exclude) | not) else true end)
                   | select(.value.computedVisibility == "unmasked"))
             | map("--var\u0000" + .key + ":" + .value.computed + "\u0000")
-            | .[]' > /tmp/wrangler-var-args.bin
+            | .[]' > "$VAR_ARGS_FILE"
         env:
           DOPPLER_PROJECT: ${{ inputs.doppler-project }}
           DOPPLER_CONFIG: ${{ inputs.doppler-config }}
@@ -178,10 +182,10 @@ jobs:
       - name: Deploy
         run: |
           ARGS=()
-          if [ -f /tmp/wrangler-var-args.bin ] && [ -s /tmp/wrangler-var-args.bin ]; then
+          if [ -n "${WRANGLER_VAR_ARGS_FILE:-}" ] && [ -s "$WRANGLER_VAR_ARGS_FILE" ]; then
             while IFS= read -r -d '' arg; do
               ARGS+=("$arg")
-            done < /tmp/wrangler-var-args.bin
+            done < "$WRANGLER_VAR_ARGS_FILE"
           fi
           if [ -n "$DOPPLER_PROJECT" ]; then
             doppler run -p "$DOPPLER_PROJECT" -c "$DOPPLER_CONFIG" -- ${{ inputs.wrangler-command }} "${ARGS[@]}"
@@ -201,3 +205,11 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID || vars.CLOUDFLARE_ACCOUNT_ID }}
+
+      - name: Remove wrangler var args
+        if: always()
+        shell: bash
+        run: |
+          if [ -n "${WRANGLER_VAR_ARGS_FILE:-}" ]; then
+            rm -f -- "$WRANGLER_VAR_ARGS_FILE"
+          fi
