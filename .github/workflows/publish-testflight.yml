@@ -5,7 +5,7 @@ name: Publish TestFlight
 #
 # The archive is built unsigned (CODE_SIGNING_ALLOWED=NO), so it needs no
 # development certificate and no key. Xcode embeds entitlements only when it
-# signs, so the job then signs the app and its extensions ad hoc with their
+# signs, so the job then signs the app and everything nested in it (extensions, Watch apps, App Clips) ad hoc with their
 # entitlements files and checks the App Groups are on them. Signing for
 # distribution happens in xcodebuild -exportArchive with
 # -allowProvisioningUpdates, using the export options' automatic signing,
@@ -444,14 +444,17 @@ jobs:
       # with the ones it finds on the archived binaries, so an App Group would
       # be dropped without a word and TestFlight processing wouldn't notice.
       # So this signs everything nested in the app ad hoc (no certificate, no
-      # keychain), children first: frameworks and dylibs, each extension, then
-      # the app. codesign needs nested code signed before its container, so
-      # every bundle is signed, with its target's entitlements file where it
-      # has one. Targets
+      # keychain), innermost first: a bundle's frameworks and dylibs, then its
+      # own nested bundles (PlugIns/*.appex, Extensions/*.appex for
+      # ExtensionKit, Watch/*.app and AppClips/*.app, each of which can nest
+      # more), then the bundle, the app last. codesign needs nested code
+      # signed before its container, so every bundle is signed, with its
+      # target's entitlements file where it has one. Targets
       # come from the project's build settings for every target (the scheme's
       # lists only the app target, not its embedded extensions), in the
       # archive's configuration, matched to the archived bundles
-      # by bundle identifier; $(VAR) references in the entitlements file are
+      # by bundle identifier (and, for twins, product name and platform);
+      # $(VAR) references in the entitlements file are
       # expanded from that target's settings. It then reads the entitlements
       # back and fails if an application-groups value is missing, or if the
       # app's own target resolves no entitlements file.
@@ -515,13 +518,20 @@ jobs:
               seen_targets.add(name)
               settings_by_id.setdefault(settings.get("PRODUCT_BUNDLE_IDENTIFIER", ""), []).append(settings)
 
-          def settings_for(bundle, bundle_id):
+          def settings_for(bundle, bundle_id, platform):
               candidates = settings_by_id.get(bundle_id, [])
               if len(candidates) > 1:
                   # The archived bundle's file name tells twins apart when
                   # their products are named differently.
                   name = os.path.basename(bundle)
                   matching = [c for c in candidates if c.get("FULL_PRODUCT_NAME") == name]
+                  if matching:
+                      candidates = matching
+              if len(candidates) > 1:
+                  # Same id and product name (universal purchase: an iOS and a
+                  # macOS target): the platform the bundle was built for.
+                  matching = [c for c in candidates
+                              if platform in c.get("SUPPORTED_PLATFORMS", "").split()]
                   if matching:
                       candidates = matching
               if len(candidates) > 1:
@@ -550,8 +560,26 @@ jobs:
           if len(apps) != 1:
               fail(f"Expected one app in the archive, found {len(apps)}.")
           app = apps[0]
-          appexes = sorted(glob.glob(os.path.join(app, "PlugIns", "*.appex")))
-          bundles = appexes + [app]
+
+          # Nested bundles, innermost first, the app last. A bundle's own
+          # nested bundles come before it, so each container is signed over
+          # signed parts.
+          NESTED = ("PlugIns/*.appex", "Extensions/*.appex", "Watch/*.app", "AppClips/*.app")
+
+          def nested_bundles(container):
+              found = []
+              for pattern in NESTED:
+                  for child in sorted(glob.glob(os.path.join(container, pattern))):
+                      found += nested_bundles(child) + [child]
+              return found
+
+          bundles = nested_bundles(app) + [app]
+
+          def platform_of(info):
+              # CFBundleSupportedPlatforms of the built bundle: ["iPhoneOS"],
+              # ["WatchOS"], ...; matches the target's SUPPORTED_PLATFORMS.
+              platforms = info.get("CFBundleSupportedPlatforms") or ["iPhoneOS"]
+              return platforms[0].lower()
 
           def nested_code(container):
               return sorted(glob.glob(os.path.join(container, "Frameworks", "*.framework"))
@@ -565,14 +593,14 @@ jobs:
 
           os.makedirs(os.path.join(temp, "entitlements"), exist_ok=True)
           expected = {}
-          # Nested code first, so each container is signed over signed parts.
-          for container in [app] + appexes:
-              for code in nested_code(container):
-                  adhoc(code)
           for bundle in bundles:
               with open(os.path.join(bundle, "Info.plist"), "rb") as f:
-                  bundle_id = plistlib.load(f)["CFBundleIdentifier"]
-              settings = settings_for(bundle, bundle_id)
+                  info = plistlib.load(f)
+              bundle_id = info["CFBundleIdentifier"]
+              # Its frameworks first; its nested bundles came earlier in the list.
+              for code in nested_code(bundle):
+                  adhoc(code)
+              settings = settings_for(bundle, bundle_id, platform_of(info))
               if settings is None:
                   fail(f"No target in {os.environ['PROJECT']} has bundle identifier {bundle_id} ({os.path.basename(bundle)}).")
               source = settings.get("CODE_SIGN_ENTITLEMENTS", "")
@@ -763,7 +791,17 @@ jobs:
           expected = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "expected-groups.json")))
           app = os.environ["IPA_APP"]
           problems = []
-          for bundle in sorted(glob.glob(os.path.join(app, "PlugIns", "*.appex"))) + [app]:
+          NESTED = ("PlugIns/*.appex", "Extensions/*.appex", "Watch/*.app", "AppClips/*.app")
+
+          def nested_bundles(container):
+              found = []
+              for pattern in NESTED:
+                  for child in sorted(glob.glob(os.path.join(container, pattern))):
+                      found += nested_bundles(child) + [child]
+              return found
+
+          bundles = nested_bundles(app) + [app]
+          for bundle in bundles:
               with open(os.path.join(bundle, "Info.plist"), "rb") as f:
                   bundle_id = plistlib.load(f)["CFBundleIdentifier"]
               if bundle_id not in expected:
@@ -779,7 +817,7 @@ jobs:
                       problems.append(f"{bundle_id} has no application group {group} in the exported build.")
               print(f"{bundle_id}: exported application-groups {found}.")
           seen = set()
-          for bundle in glob.glob(os.path.join(app, "PlugIns", "*.appex")) + [app]:
+          for bundle in bundles:
               with open(os.path.join(bundle, "Info.plist"), "rb") as f:
                   seen.add(plistlib.load(f)["CFBundleIdentifier"])
           for bundle_id in expected:
