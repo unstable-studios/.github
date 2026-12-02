@@ -482,44 +482,56 @@ jobs:
           # -IDECustomDerivedDataLocation, and the package clones the archive
           # made are reused (no new fetch).
           derived = os.path.join(temp, "DerivedData")
-          result = subprocess.run(
-              ["xcodebuild", "-showBuildSettings", "-json",
-               "-project", os.environ["PROJECT"], "-alltargets",
-               "-configuration", "Release", "-sdk", "iphoneos",
-               "-clonedSourcePackagesDirPath", os.path.join(derived, "SourcePackages"),
-               f"-IDECustomDerivedDataLocation={derived}"],
-              capture_output=True, text=True)
-          if result.returncode != 0:
-              print("xcodebuild stdout:\n" + result.stdout, file=sys.stderr)
-              print("xcodebuild stderr:\n" + result.stderr, file=sys.stderr)
-              fail(f"xcodebuild -showBuildSettings failed with status {result.returncode}.")
-          shown = result.stdout
-          if "[" not in shown:
-              print("xcodebuild stdout:\n" + shown, file=sys.stderr)
-              fail("xcodebuild -showBuildSettings printed no JSON.")
-          try:
-              targets = json.loads(shown[shown.index("["):])
-          except ValueError:
-              print("xcodebuild stdout:\n" + shown, file=sys.stderr)
-              fail("xcodebuild -showBuildSettings printed JSON that doesn't parse.")
+
+          # -sdk applies to every target, so a watchOS target asked for under
+          # iphoneos resolves its iphoneos settings, and a
+          # CODE_SIGN_ENTITLEMENTS[sdk=watchos*] would come back empty. So each
+          # bundle's settings are read once per SDK it was built for.
           # Every target's settings by bundle id, in a list: two targets can
           # share an id (a macOS twin, a variant), and picking the first
           # would sign a bundle with another target's entitlements.
           # -alltargets can list a target more than once with the same
           # settings (Xcode 27 repeats the app target after its
           # dependencies); only its first entry counts.
-          settings_by_id = {}
-          seen_targets = set()
-          for target in targets:
-              settings = target["buildSettings"]
-              name = target.get("target") or settings.get("TARGET_NAME", "")
-              if name in seen_targets:
-                  continue
-              seen_targets.add(name)
-              settings_by_id.setdefault(settings.get("PRODUCT_BUNDLE_IDENTIFIER", ""), []).append(settings)
+          loaded = {}
 
-          def settings_for(bundle, bundle_id, platform):
-              candidates = settings_by_id.get(bundle_id, [])
+          def settings_by_id_for(sdk):
+              if sdk in loaded:
+                  return loaded[sdk]
+              result = subprocess.run(
+                  ["xcodebuild", "-showBuildSettings", "-json",
+                   "-project", os.environ["PROJECT"], "-alltargets",
+                   "-configuration", "Release", "-sdk", sdk,
+                   "-clonedSourcePackagesDirPath", os.path.join(derived, "SourcePackages"),
+                   f"-IDECustomDerivedDataLocation={derived}"],
+                  capture_output=True, text=True)
+              if result.returncode != 0:
+                  print("xcodebuild stdout:\n" + result.stdout, file=sys.stderr)
+                  print("xcodebuild stderr:\n" + result.stderr, file=sys.stderr)
+                  fail(f"xcodebuild -showBuildSettings -sdk {sdk} failed with status {result.returncode}.")
+              shown = result.stdout
+              if "[" not in shown:
+                  print("xcodebuild stdout:\n" + shown, file=sys.stderr)
+                  fail(f"xcodebuild -showBuildSettings -sdk {sdk} printed no JSON.")
+              try:
+                  targets = json.loads(shown[shown.index("["):])
+              except ValueError:
+                  print("xcodebuild stdout:\n" + shown, file=sys.stderr)
+                  fail(f"xcodebuild -showBuildSettings -sdk {sdk} printed JSON that doesn't parse.")
+              by_id = {}
+              seen_targets = set()
+              for target in targets:
+                  settings = target["buildSettings"]
+                  name = target.get("target") or settings.get("TARGET_NAME", "")
+                  if name in seen_targets:
+                      continue
+                  seen_targets.add(name)
+                  by_id.setdefault(settings.get("PRODUCT_BUNDLE_IDENTIFIER", ""), []).append(settings)
+              loaded[sdk] = by_id
+              return by_id
+
+          def settings_for(bundle, bundle_id, platform, sdk=None):
+              candidates = settings_by_id_for(sdk or platform).get(bundle_id, [])
               if len(candidates) > 1:
                   # The archived bundle's file name tells twins apart when
                   # their products are named differently.
@@ -600,17 +612,28 @@ jobs:
               # Its frameworks first; its nested bundles came earlier in the list.
               for code in nested_code(bundle):
                   adhoc(code)
-              settings = settings_for(bundle, bundle_id, platform_of(info))
+              platform = platform_of(info)
+              settings = settings_for(bundle, bundle_id, platform)
               if settings is None:
                   fail(f"No target in {os.environ['PROJECT']} has bundle identifier {bundle_id} ({os.path.basename(bundle)}).")
               source = settings.get("CODE_SIGN_ENTITLEMENTS", "")
               if not source:
                   if bundle == app:
                       fail(f"The app target ({bundle_id}) resolves no CODE_SIGN_ENTITLEMENTS for the iphoneos SDK, so its entitlements can't be put back.")
+                  if platform != "iphoneos":
+                      # A setting such as CODE_SIGN_ENTITLEMENTS[sdk=iphoneos*] on
+                      # a nested target built for another SDK: signing it
+                      # without would drop its entitlements without a word.
+                      other = settings_for(bundle, bundle_id, platform, "iphoneos")
+                      if other and other.get("CODE_SIGN_ENTITLEMENTS"):
+                          fail(f"{bundle_id} ({os.path.basename(bundle)}) resolves no CODE_SIGN_ENTITLEMENTS for the {platform} SDK but {other['CODE_SIGN_ENTITLEMENTS']} for iphoneos. Set it for {platform}, or the bundle would be signed without entitlements.")
                   print(f"{bundle_id}: no entitlements file; signed ad hoc without.")
                   adhoc(bundle)
                   continue
-              with open(os.path.join(settings["SRCROOT"], source), "rb") as f:
+              path = os.path.join(settings["SRCROOT"], source)
+              if not os.path.isfile(path):
+                  fail(f"{bundle_id}: CODE_SIGN_ENTITLEMENTS is {source}, but {path} doesn't exist.")
+              with open(path, "rb") as f:
                   entitlements = expand(plistlib.load(f), settings)
               resolved = os.path.join(temp, "entitlements", bundle_id + ".plist")
               with open(resolved, "wb") as f:
