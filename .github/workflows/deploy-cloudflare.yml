@@ -197,7 +197,28 @@ jobs:
              | select(.value.computedVisibility == "masked")
              | .key]')
 
-          DEPLOYED=$(pnpm exec wrangler secret list --format json | jq -c '[.[].name]')
+          # A Worker that doesn't exist yet has no secrets. Any other failure
+          # (a transient API error) fails the deploy, except in warn mode,
+          # which must never block it.
+          if ! LISTED=$(pnpm exec wrangler secret list --format json 2>&1); then
+            if echo "$LISTED" | grep -qi 'not found\|could not be found'; then
+              LISTED='[]'
+            elif [ "$EXTRA_MODE" = warn ]; then
+              echo "::warning::Couldn't list the Worker's secrets, so they weren't compared with Doppler."
+              exit 0
+            else
+              echo "::error::Couldn't list the Worker's secrets (wrangler secret list failed)."
+              exit 1
+            fi
+          fi
+          DEPLOYED=$(echo "$LISTED" | jq -c '[.[].name]') || {
+            if [ "$EXTRA_MODE" = warn ]; then
+              echo "::warning::Couldn't read the Worker's secret list, so it wasn't compared with Doppler."
+              exit 0
+            fi
+            echo "::error::Couldn't read the Worker's secret list."
+            exit 1
+          }
 
           EXTRA=$(jq -n -r --argjson deployed "$DEPLOYED" --argjson expected "$EXPECTED" '$deployed - $expected | sort | .[]')
           if [ -z "$EXTRA" ]; then
