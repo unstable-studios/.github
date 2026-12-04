@@ -59,7 +59,7 @@ jobs:
         # "chore${scope}: release${component} ${version}", where the scope is
         # the target branch: "chore(main): release 1.12.0".
         run: |
-          if ! echo "$PR_TITLE" | grep -qE '^chore(\(release\): |(\([^()]+\))?: release )'; then
+          if ! grep -qE '^chore(\(release\): |(\([^()]+\))?: release )' <<<"$PR_TITLE"; then
             echo "::error::Release PR title doesn't match expected pattern: $PR_TITLE"
             exit 1
           fi
@@ -68,7 +68,7 @@ jobs:
       - name: Validate CHANGELOG updated
         run: |
           CHANGED_FILES=$(gh pr diff "$PR_NUMBER" --name-only)
-          if ! echo "$CHANGED_FILES" | grep -q 'CHANGELOG.md'; then
+          if ! grep -q 'CHANGELOG.md' <<<"$CHANGED_FILES"; then
             echo "::error::No CHANGELOG.md changes found in this release PR"
             exit 1
           fi

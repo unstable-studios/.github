@@ -95,12 +95,14 @@ jobs:
             ~/.terraform.d/plugin-cache
           key: terraform-${{ runner.os }}-${{ hashFiles(format('{0}/.terraform.lock.hcl', inputs.working-directory), format('{0}/backend.tf', inputs.working-directory)) }}
 
+      # -reconfigure: a cached .terraform (keyed on backend.tf, which not every repo has) can
+      # name an earlier backend; without it, init stops on "backend configuration changed".
       - name: Terraform init
         run: |
           if [ -n "$DOPPLER_PROJECT" ]; then
-            doppler run -p "$DOPPLER_PROJECT" -c "$DOPPLER_CONFIG" -- terraform init
+            doppler run -p "$DOPPLER_PROJECT" -c "$DOPPLER_CONFIG" -- terraform init -reconfigure
           else
-            terraform init
+            terraform init -reconfigure
           fi
         env:
           DOPPLER_PROJECT: ${{ inputs.doppler-project }}
