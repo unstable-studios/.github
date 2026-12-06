@@ -24,9 +24,9 @@ on:
         type: string
         default: "pnpm build"
       wrangler-command:
-        description: "Wrangler deploy command"
+        description: "Wrangler deploy command. --no-x-provision makes a binding to a missing R2 bucket, KV namespace or D1 database fail the deploy instead of being created; keep it in an override when Terraform owns those resources."
         type: string
-        default: "pnpm exec wrangler deploy"
+        default: "pnpm exec wrangler deploy --no-x-provision"
       migration-command:
         description: "Migration command to run before deploy (e.g. 'pnpm drizzle-kit migrate'). Empty to skip."
         type: string
