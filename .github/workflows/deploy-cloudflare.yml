@@ -24,7 +24,7 @@ on:
         type: string
         default: "pnpm build"
       wrangler-command:
-        description: "Wrangler deploy command. Keep --no-x-provision in an override: Terraform creates buckets, KV and D1, so a missing one fails the deploy instead of being created outside Terraform."
+        description: "Wrangler deploy command. --no-x-provision makes a binding to a missing R2 bucket, KV namespace or D1 database fail the deploy instead of being created; keep it in an override when Terraform owns those resources."
         type: string
         default: "pnpm exec wrangler deploy --no-x-provision"
       migration-command:
