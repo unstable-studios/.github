@@ -135,6 +135,8 @@ Everything not synced as a secret counts as extra, not only keys removed from Do
 - a key with restricted visibility in Doppler (the sync sends only masked keys);
 - a key changed from masked to unmasked: the sync now passes it as `--var`, so the old secret of that name is extra. Delete that secret by hand before the deploy, since `prune` runs only after a successful one.
 
+The default `wrangler-command` passes `--no-x-provision`: Terraform creates each app's buckets, KV namespaces and D1 databases, so a binding to one that doesn't exist fails the deploy instead of wrangler creating it outside Terraform. The app tokens can't create buckets anyway (echo-core#535). Keep the flag in any `wrangler-command` override.
+
 The sync, the check and the prune act on the top-level Worker in the wrangler config of `working-directory`. None of them pass `--env`, so with a `wrangler-command` that deploys `--env X` they act on a different Worker than the one deployed: keep `extra-worker-secrets: warn` there.
 
 ### Cloudflare PR Preview
