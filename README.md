@@ -214,18 +214,24 @@ environment limited to the default branch:
 2. Create the environment `release` first, with deployment branches set to the
    default branch only and administrators unable to bypass. GitHub creates a
    missing environment on first use with no protection rules. Then add the
-   variable `RELEASE_APP_CLIENT_ID` (`Iv23li4awXAzkYwZj1l2`) and the secret
-   `RELEASE_APP_PRIVATE_KEY`, copied from its one home, Doppler
-   `github-common/base`, without printing it:
+   variable `RELEASE_APP_CLIENT_ID` and the secret `RELEASE_APP_PRIVATE_KEY`,
+   copied from its one home, Doppler `github-common/base`, without printing it.
+   `doppler run` stops before the command if it can't read the key, so a
+   failed read never stores an empty secret, as a pipe from
+   `doppler secrets get` would:
 
    ```sh
-   doppler secrets get RELEASE_APP_PRIVATE_KEY -p github-common -c base --plain \
-     | gh secret set RELEASE_APP_PRIVATE_KEY -R unstable-studios/<repo> --env release
+   gh variable set RELEASE_APP_CLIENT_ID -R unstable-studios/<repo> \
+     --env release --body Iv23li4awXAzkYwZj1l2
+   doppler run -p github-common -c base --only-secrets RELEASE_APP_PRIVATE_KEY -- \
+     sh -c '[ -n "$RELEASE_APP_PRIVATE_KEY" ] && printf %s "$RELEASE_APP_PRIVATE_KEY" \
+       | gh secret set RELEASE_APP_PRIVATE_KEY -R unstable-studios/<repo> --env release'
    ```
 
    Then add the environment to the `github/release-app-key` copies in
    echo-core's `tools/rotate/credentials.toml`, so the next key rotation
-   reaches it.
+   reaches it:
+   `{ via = "console", where = "unstable-studios/<repo>: Actions environment release" }`.
 3. The caller passes the environment and inherits secrets:
 
 ```yaml
