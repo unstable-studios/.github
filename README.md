@@ -213,8 +213,7 @@ environment limited to the default branch:
    org secret.
 2. Create the environment `release` first, with deployment branches set to the
    default branch only and administrators unable to bypass. GitHub creates a
-   missing environment on first use with no protection rules, and a Doppler
-   sync to a missing environment does the same.
+   missing environment on first use with no protection rules.
 3. The key reaches the environment only through Doppler, never `gh secret set`
    or the GitHub console. Its one home is Doppler `github-common/base`. In the
    repository's Doppler project, add a `release` environment and config that
@@ -229,17 +228,31 @@ environment limited to the default branch:
      -p "$p" -c release --visibility unmasked
    ```
 
-   No other config of the project inherits `github-common.base`: a `base`
-   that syncs to the repository would put the key in a repository secret.
    Then, in the Doppler dashboard (the CLI can't create syncs), add a GitHub
    sync from the `release` config to the repository's `release` environment
    with "Sync unmasked secrets as variables" on, so `RELEASE_APP_CLIENT_ID`
    lands as a variable and `RELEASE_APP_PRIVATE_KEY` as a secret. A key
    rotation in the home then reaches every repository within a minute.
+   `RELEASE_APP_PRIVATE_KEY` stays masked in `github-common/base`: an
+   unmasked one would land as a plain variable.
 
-   Add the repository to the `github/release-app-key` copies in echo-core's
-   `tools/rotate/credentials.toml` as `{ via = "sync", repo =
-   "unstable-studios/<repo>" }`, so the rotation tool knows Doppler carries
+   Only `release` configs inherit `github-common.base`, and a `release`
+   config syncs only to the `release` environment: a `base` that inherits it,
+   or a second sync of `release` to the repository, puts the key in a
+   repository secret. This lists every config that inherits it; only
+   `<project>/release` lines belong there:
+
+   ```sh
+   for p in $(doppler projects --json | jq -r '.[].id'); do
+     doppler configs -p "$p" --json | jq -r --arg p "$p" \
+       '.[] | select(any(.inherits[]?; .project == "github-common")) | "\($p)/\(.name)"'
+   done
+   ```
+
+   In echo-core's `tools/rotate/credentials.toml`, list the repository in the
+   `github/release-app-key` copies as
+   `{ via = "sync", repo = "unstable-studios/<repo>" }`, replacing any
+   `via = "console"` copy it had, so the rotation tool knows Doppler carries
    it.
 4. The caller passes the environment and inherits secrets:
 
