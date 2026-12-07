@@ -221,17 +221,20 @@ environment limited to the default branch:
    `doppler secrets get` would:
 
    ```sh
-   gh variable set RELEASE_APP_CLIENT_ID -R unstable-studios/<repo> \
-     --env release --body Iv23li4awXAzkYwZj1l2
-   doppler run -p github-common -c base --only-secrets RELEASE_APP_PRIVATE_KEY -- \
-     sh -c '[ -n "$RELEASE_APP_PRIVATE_KEY" ] && printf %s "$RELEASE_APP_PRIVATE_KEY" \
-       | gh secret set RELEASE_APP_PRIVATE_KEY -R unstable-studios/<repo> --env release'
+   repo=unstable-studios/<repo>
+   gh variable set RELEASE_APP_CLIENT_ID -R "$repo" --env release \
+     --body Iv23li4awXAzkYwZj1l2
+   doppler run -p github-common -c base \
+     --only-secrets RELEASE_APP_PRIVATE_KEY -- sh -c '
+       [ -n "$RELEASE_APP_PRIVATE_KEY" ] &&
+       printf %s "$RELEASE_APP_PRIVATE_KEY" |
+       gh secret set RELEASE_APP_PRIVATE_KEY -R "$0" --env release' "$repo"
    ```
 
    Then add the environment to the `github/release-app-key` copies in
    echo-core's `tools/rotate/credentials.toml`, so the next key rotation
-   reaches it:
-   `{ via = "console", where = "unstable-studios/<repo>: Actions environment release" }`.
+   reaches it: a `via = "console"` copy whose `where` is
+   `unstable-studios/<repo>: Actions environment release`.
 3. The caller passes the environment and inherits secrets:
 
 ```yaml
