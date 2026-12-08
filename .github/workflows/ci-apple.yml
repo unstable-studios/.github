@@ -39,7 +39,7 @@ on:
         type: number
         default: 30
 
-# No concurrency group: a run cancelled by one fails the required `ci-gate` check (unstable-studios/.github#100); duplicate and superseded runs run to completion.
+# No concurrency group: a run cancelled by one fails the caller's required gate check (unstable-studios/.github#100); duplicate and superseded runs run to completion.
 
 jobs:
   test:
