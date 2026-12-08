@@ -39,11 +39,7 @@ on:
         type: number
         default: 30
 
-# Per workflow and per pull request, so two callers in a repo, or two pull
-# requests from branches with the same name, don't cancel each other.
-concurrency:
-  group: ci-apple-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+# No concurrency group: a run cancelled by one fails the caller's required gate check (unstable-studios/.github#100); duplicate and superseded runs run to completion.
 
 jobs:
   test:

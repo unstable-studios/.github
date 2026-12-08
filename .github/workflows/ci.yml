@@ -67,9 +67,7 @@ on:
       DOPPLER_TOKEN:
         required: false
 
-concurrency:
-  group: ci-${{ github.head_ref || github.ref }}
-  cancel-in-progress: true
+# No concurrency group: a run cancelled by one fails the caller's required gate check (unstable-studios/.github#100); duplicate and superseded runs run to completion.
 
 jobs:
   changes:
