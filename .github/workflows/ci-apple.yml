@@ -40,10 +40,19 @@ on:
         default: 30
 
 # Per workflow and per pull request, so two callers in a repo, or two pull
-# requests from branches with the same name, don't cancel each other.
+# requests from branches with the same name, don't cancel each other. In a
+# called workflow github.workflow and github.event are the caller's.
+# Only a new head SHA (`synchronize`) cancels the run in progress, which is for
+# an older SHA. Any other run for this PR or branch (another event for the same
+# SHA, or a push) waits for it instead: a cancelled run would still report a
+# failed gate, and the "CI gate" ruleset can read that one
+# (unstable-studios/.github#100).
+# A waiting run that a newer one replaces is cancelled too. Here the caller's
+# run has already started, so its gate reports that; a caller avoids it with a
+# workflow-level group of its own.
 concurrency:
   group: ci-apple-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 jobs:
   test:
