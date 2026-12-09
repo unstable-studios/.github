@@ -228,11 +228,25 @@ environment limited to the default branch:
      -p "$p" -c release --visibility unmasked
    ```
 
-   Then, in the Doppler dashboard (the CLI can't create syncs), add a GitHub
-   sync from the `release` config to the repository's `release` environment
-   with "Sync unmasked secrets as variables" on, so `RELEASE_APP_CLIENT_ID`
-   lands as a variable and `RELEASE_APP_PRIVATE_KEY` as a secret. A key
-   rotation in the home then reaches every repository within a minute.
+   Then add a GitHub sync from the `release` config to the repository's
+   `release` environment, with unmasked secrets synced as variables, so
+   `RELEASE_APP_CLIENT_ID` lands as a variable and `RELEASE_APP_PRIVATE_KEY`
+   as a secret. The CLI has no sync command, but the API does
+   ([syncs-create](https://docs.doppler.com/reference/syncs-create)); the
+   integration is the `github-actions` one named `unstable-studios`:
+
+   ```sh
+   token=$(doppler configure get token --plain)
+   integration=$(curl -sf https://api.doppler.com/v3/integrations \
+     -H "Authorization: Bearer $token" |
+     jq -r '.integrations[] | select(.type == "github-actions" and .name == "unstable-studios") | .slug')
+   curl -sf -X POST \
+     "https://api.doppler.com/v3/configs/config/syncs?project=$p&config=release" \
+     -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+     -d "{\"integration\":\"$integration\",\"import_option\":\"none\",\"await_initial_sync\":true,\"data\":{\"feature\":\"actions\",\"sync_target\":\"repo\",\"repo_name\":\"<repo>\",\"environment_name\":\"release\",\"sync_unmasked_as_variables\":true}}"
+   ```
+
+   A key rotation in the home then reaches every repository within a minute.
    `RELEASE_APP_PRIVATE_KEY` stays masked in `github-common/base`: an
    unmasked one would land as a plain variable.
 
