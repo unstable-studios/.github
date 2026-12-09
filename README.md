@@ -213,29 +213,62 @@ environment limited to the default branch:
    org secret.
 2. Create the environment `release` first, with deployment branches set to the
    default branch only and administrators unable to bypass. GitHub creates a
-   missing environment on first use with no protection rules. Then add the
-   variable `RELEASE_APP_CLIENT_ID` and the secret `RELEASE_APP_PRIVATE_KEY`,
-   copied from its one home, Doppler `github-common/base`, without printing it.
-   `doppler run` stops before the command if it can't read the key, so a
-   failed read never stores an empty secret, as a pipe from
-   `doppler secrets get` would:
+   missing environment on first use with no protection rules.
+3. The key reaches the environment only through Doppler, never `gh secret set`
+   or the GitHub console. Its one home is Doppler `github-common/base`. In the
+   repository's Doppler project, add a `release` environment and config that
+   inherits `github-common.base` and adds `RELEASE_APP_CLIENT_ID`
+   (`Iv23li4awXAzkYwZj1l2`) unmasked:
 
    ```sh
-   repo=unstable-studios/<repo>
-   gh variable set RELEASE_APP_CLIENT_ID -R "$repo" --env release \
-     --body Iv23li4awXAzkYwZj1l2
-   doppler run -p github-common -c base \
-     --only-secrets RELEASE_APP_PRIVATE_KEY -- sh -c '
-       [ -n "$RELEASE_APP_PRIVATE_KEY" ] &&
-       printf %s "$RELEASE_APP_PRIVATE_KEY" |
-       gh secret set RELEASE_APP_PRIVATE_KEY -R "$0" --env release' "$repo"
+   p=<repo>
+   doppler environments create release release -p "$p"
+   doppler configs update release -p "$p" --inherits github-common.base
+   doppler secrets set RELEASE_APP_CLIENT_ID=Iv23li4awXAzkYwZj1l2 \
+     -p "$p" -c release --visibility unmasked
    ```
 
-   Then add the environment to the `github/release-app-key` copies in
-   echo-core's `tools/rotate/credentials.toml`, so the next key rotation
-   reaches it: a `via = "console"` copy whose `where` is
-   `unstable-studios/<repo>: Actions environment release`.
-3. The caller passes the environment and inherits secrets:
+   Then add a GitHub sync from the `release` config to the repository's
+   `release` environment, with unmasked secrets synced as variables, so
+   `RELEASE_APP_CLIENT_ID` lands as a variable and `RELEASE_APP_PRIVATE_KEY`
+   as a secret. The CLI has no sync command, but the API does
+   ([syncs-create](https://docs.doppler.com/reference/syncs-create)); the
+   integration is the `github-actions` one named `unstable-studios`:
+
+   ```sh
+   token=$(doppler configure get token --plain)
+   integration=$(curl -sf https://api.doppler.com/v3/integrations \
+     -H "Authorization: Bearer $token" |
+     jq -r '.integrations[] | select(.type == "github-actions" and .name == "unstable-studios") | .slug')
+   curl -sf -X POST \
+     "https://api.doppler.com/v3/configs/config/syncs?project=$p&config=release" \
+     -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+     -d "{\"integration\":\"$integration\",\"import_option\":\"none\",\"await_initial_sync\":true,\"data\":{\"feature\":\"actions\",\"sync_target\":\"repo\",\"repo_name\":\"<repo>\",\"environment_name\":\"release\",\"sync_unmasked_as_variables\":true}}"
+   ```
+
+   A key rotation in the home then reaches every repository within a minute.
+   `RELEASE_APP_PRIVATE_KEY` stays masked in `github-common/base`: an
+   unmasked one would land as a plain variable.
+
+   Only `release` configs inherit `github-common.base`, and a `release`
+   config syncs only to the `release` environment: a `base` that inherits it,
+   or a second sync of `release` to the repository, puts the key in a
+   repository secret. This lists every config that inherits it; only
+   `<project>/release` lines belong there:
+
+   ```sh
+   for p in $(doppler projects --json | jq -r '.[].id'); do
+     doppler configs -p "$p" --json | jq -r --arg p "$p" \
+       '.[] | select(any(.inherits[]?; .project == "github-common")) | "\($p)/\(.name)"'
+   done
+   ```
+
+   In echo-core's `tools/rotate/credentials.toml`, list the repository in the
+   `github/release-app-key` copies as
+   `{ via = "sync", repo = "unstable-studios/<repo>" }`, replacing any
+   `via = "console"` copy it had, so the rotation tool knows Doppler carries
+   it.
+4. The caller passes the environment and inherits secrets:
 
 ```yaml
 jobs:
