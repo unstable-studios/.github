@@ -1,0 +1,191 @@
+name: E2E
+
+# Browser (Playwright) tests as their own job, apart from ci.yml's lint,
+# typecheck, build and unit tests. On a pull request the `decide` job runs
+# them only where they count: a ready (not draft) PR that is the top of a
+# stack or stands alone. A PR is lower in a stack when another open PR has its
+# head branch as its base; `gh stack merge` merges a stack only when the top
+# PR's gate is green, so the top's run covers the code below it. Other events
+# (push, workflow_dispatch) always run the tests.
+#
+# The caller grants `pull-requests: read` (the decision reads the PR and the
+# PRs based on it) and `packages: read` when it installs from GitHub Packages.
+# The job's result is success when the tests passed or the decision skipped
+# them, so a gate can require `needs.<job>.result == 'success'`.
+#
+# The decision reads the PR's draft state from the API, not the event, so a
+# re-run of `decide` (e2e-stack-retrigger.yml) sees the PR as it is now.
+
+on:
+  workflow_call:
+    inputs:
+      node-version:
+        description: "Node.js version"
+        type: string
+        default: "22"
+      pnpm-version:
+        description: "pnpm version (empty to use packageManager from package.json)"
+        type: string
+        default: "10"
+      working-directory:
+        description: "Working directory for all steps"
+        type: string
+        default: "."
+      playwright-script:
+        description: "Playwright test command"
+        type: string
+        default: "pnpm e2e"
+      playwright-install-args:
+        description: "Arguments to `playwright install` (browsers and --with-deps)"
+        type: string
+        default: "--with-deps"
+      only-stack-top:
+        description: "On a pull request, skip drafts and PRs with an open PR stacked on them"
+        type: boolean
+        default: true
+      skip-on-docs-only:
+        description: "Skip when the change only touches docs/non-code files"
+        type: boolean
+        default: true
+      doppler-project:
+        description: "Doppler project name for env injection (empty to skip)"
+        type: string
+        default: ""
+      doppler-config:
+        description: "Doppler config environment (e.g. ci, staging)"
+        type: string
+        default: "ci"
+      registry-url:
+        description: "npm registry URL for authentication (e.g. https://npm.pkg.github.com for GitHub Packages)"
+        type: string
+        default: ""
+    outputs:
+      ran:
+        description: "'true' when the tests ran, 'false' when the decision skipped them"
+        value: ${{ jobs.decide.outputs.run_e2e }}
+    secrets:
+      DOPPLER_TOKEN:
+        required: false
+
+# No concurrency group here: the caller sets one at workflow level, keyed on
+# the PR (see README).
+
+jobs:
+  decide:
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      run_e2e: ${{ steps.decide.outputs.run_e2e }}
+    steps:
+      - uses: actions/checkout@v7
+        if: inputs.skip-on-docs-only
+
+      - uses: dorny/paths-filter@v4
+        id: filter
+        if: inputs.skip-on-docs-only
+        with:
+          filters: |
+            code:
+              - '**'
+              - '!**/*.md'
+              - '!**/docs/**'
+              - '!**/LICENSE*'
+              - '!**/.editorconfig'
+              - '!**/.vscode/**'
+              - '!**/CLAUDE.md'
+              - '!**/.specifyignore'
+              - '!**/.prettierignore'
+              - '!**/.gitignore'
+
+      - id: decide
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          SKIP_DOCS: ${{ inputs.skip-on-docs-only }}
+          CODE: ${{ steps.filter.outputs.code }}
+          ONLY_TOP: ${{ inputs.only-stack-top }}
+        run: |
+          set -euo pipefail
+          decide() {
+            echo "run_e2e=$1" >> "$GITHUB_OUTPUT"
+            echo "run_e2e=$1: $2"
+            exit 0
+          }
+          if [ "$SKIP_DOCS" = "true" ] && [ "$CODE" != "true" ]; then
+            decide false "only non-code files changed"
+          fi
+          if [ "$EVENT" != "pull_request" ] || [ "$ONLY_TOP" != "true" ]; then
+            decide true "$EVENT event"
+          fi
+          if [ "$(gh pr view "$PR" --repo "$REPO" --json isDraft -q .isDraft)" = "true" ]; then
+            decide false "#$PR is a draft; marking it ready runs the tests"
+          fi
+          # A fork's branch can't be the base of a PR here; a same-named
+          # branch in this repo would be a different branch.
+          if [ "$HEAD_REPO" != "$REPO" ]; then
+            decide true "#$PR is from a fork"
+          fi
+          above=$(gh pr list --repo "$REPO" --base "$HEAD_REF" --state open --json number -q '[.[].number | "#\(.)"] | join(" ")')
+          if [ -n "$above" ]; then
+            decide false "#$PR is lower in a stack (under $above); the top PR runs the tests"
+          fi
+          decide true "#$PR is ready and the top of its stack (or alone)"
+
+  e2e:
+    needs: decide
+    if: needs.decide.outputs.run_e2e == 'true'
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: unstable-studios/.github/.github/actions/setup-pnpm@main
+        with:
+          node-version: ${{ inputs.node-version }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+          registry-url: ${{ inputs.registry-url || '' }}
+          working-directory: ${{ inputs.working-directory }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # GitHub's cache only on GitHub-hosted runners; uploading from the
+      # self-hosted runners takes minutes.
+      - name: Cache Playwright browsers
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles(format('{0}/pnpm-lock.yaml', inputs.working-directory)) }}
+          restore-keys: playwright-${{ runner.os }}-
+
+      - name: Install Playwright browsers
+        run: |
+          # unquoted on purpose: the input is a list of arguments
+          # shellcheck disable=SC2086
+          pnpm exec playwright install $PLAYWRIGHT_INSTALL_ARGS
+        env:
+          PLAYWRIGHT_INSTALL_ARGS: ${{ inputs.playwright-install-args }}
+
+      - name: Setup Doppler
+        if: inputs.doppler-project != ''
+        uses: dopplerhq/cli-action@v4
+
+      - name: E2E tests
+        run: ${{ inputs.doppler-project != '' && format('doppler run -p {0} -c {1} -- ', inputs.doppler-project, inputs.doppler-config) || '' }}${{ inputs.playwright-script }}
+        env:
+          CI: "true"
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}

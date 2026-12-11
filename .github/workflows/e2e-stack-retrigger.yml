@@ -1,0 +1,82 @@
+name: E2E stack retrigger
+
+# When a PR closes unmerged or moves to another base, the PR it was stacked
+# on can become the top of its stack. That PR's last run skipped the browser
+# tests (e2e.yml's decision: lower in a stack), and nothing else starts a new
+# one, so this re-runs that run's `decide` job. GitHub re-runs the jobs that
+# depend on it (the tests and the caller's gate), and keeps the other jobs'
+# results. A merged PR is left alone: merging into the PR below pushes to its
+# branch, which runs CI there.
+#
+# Call it from a workflow on `pull_request: types: [closed, edited]` with
+# `permissions: actions: write, pull-requests: read`; it acts only on a close
+# without merge or a base change.
+
+on:
+  workflow_call:
+    inputs:
+      ci-workflow:
+        description: "File name of the caller's CI workflow that calls e2e.yml"
+        type: string
+        default: "ci.yml"
+      decide-job:
+        description: "Name of the decide job in that workflow's runs (`<caller job> / decide`)"
+        type: string
+        default: "e2e / decide"
+
+jobs:
+  retrigger:
+    # a fork PR's token can't re-run jobs
+    if: >-
+      github.event.pull_request.head.repo.full_name == github.repository
+      && ((github.event.action == 'closed' && !github.event.pull_request.merged)
+      || (github.event.action == 'edited' && github.event.changes.base.ref.from != ''))
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    permissions:
+      actions: write
+      pull-requests: read
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+          # the branch this PR was stacked on: the old base after a base change
+          BELOW_REF: ${{ github.event.changes.base.ref.from || github.event.pull_request.base.ref }}
+          CI_WORKFLOW: ${{ inputs.ci-workflow }}
+          DECIDE_JOB: ${{ inputs.decide-job }}
+        run: |
+          set -euo pipefail
+          below=$(gh pr list --repo "$REPO" --head "$BELOW_REF" --state open \
+            --json number,isDraft,headRefOid,headRepositoryOwner \
+            | jq -c --arg owner "${REPO%%/*}" '[.[] | select(.headRepositoryOwner.login == $owner)][0] // empty')
+          if [ -z "$below" ]; then
+            echo "No open PR has $BELOW_REF as its head; nothing to do"
+            exit 0
+          fi
+          number=$(jq -r .number <<<"$below")
+          sha=$(jq -r .headRefOid <<<"$below")
+          if [ "$(jq -r .isDraft <<<"$below")" = "true" ]; then
+            echo "#$number is a draft; marking it ready runs its tests"
+            exit 0
+          fi
+          above=$(gh pr list --repo "$REPO" --base "$BELOW_REF" --state open --json number -q length)
+          if [ "$above" != "0" ]; then
+            echo "#$number still has $above open PR(s) stacked on it"
+            exit 0
+          fi
+          run=$(gh run list --repo "$REPO" --workflow "$CI_WORKFLOW" --commit "$sha" \
+            --event pull_request --limit 1 --json databaseId -q '.[0].databaseId // empty')
+          if [ -z "$run" ]; then
+            echo "#$number has no $CI_WORKFLOW run on $sha"
+            exit 0
+          fi
+          # A job can be re-run only once its run is done.
+          gh run watch "$run" --repo "$REPO" --interval 30 > /dev/null || true
+          job=$(gh run view "$run" --repo "$REPO" --json jobs \
+            | jq -r --arg name "$DECIDE_JOB" '[.jobs[] | select(.name == $name)][0] | (.databaseId // empty)')
+          if [ -z "$job" ]; then
+            echo "Run $run of #$number has no \"$DECIDE_JOB\" job (a release PR, or another caller job name)"
+            exit 0
+          fi
+          echo "#$PR left #$number as the top of its stack; re-running \"$DECIDE_JOB\" in run $run"
+          gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" > /dev/null
