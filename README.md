@@ -363,7 +363,7 @@ Outputs `download-url`, `artifact-id`, and `link-id` for downstream jobs. Set `R
 
 ### Browser Tests (E2E) Where They Count
 
-`e2e.yml` runs Playwright as its own job, apart from `ci.yml`'s lint, typecheck, build and unit tests, which run on every push. On a pull request its `decide` job runs the tests only for a PR that is ready (not a draft) and the top of its stack, or alone. A PR is lower in a stack when another open PR has its head branch as its base. `gh stack merge` needs a green gate on every PR of the stack, and the top PR's run tests the code of all of them. Marking a draft ready (`ready_for_review`) starts the tests. Pushes and manual runs always run them.
+`e2e.yml` runs Playwright as its own job, apart from `ci.yml`'s lint, typecheck, build and unit tests, which run on every push. On a pull request its `decide` job runs the tests only for a PR that is ready (not a draft) and the top of its stack, or alone. A PR is lower in a stack when another open PR from a branch in this repo has its head branch as its base; fork PRs don't count, since anyone can open one on any branch and it would skip the tests. `gh stack merge` needs a green gate on every PR of the stack, and the top PR's run tests the code of all of them. Marking a draft ready (`ready_for_review`) starts the tests. Pushes and manual runs always run them.
 
 ```yaml
 # .github/workflows/ci.yml
