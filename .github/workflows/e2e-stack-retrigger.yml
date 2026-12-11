@@ -23,6 +23,10 @@ on:
         description: "Name of the decide job in that workflow's runs (`<caller job> / decide`)"
         type: string
         default: "e2e / decide"
+      e2e-job:
+        description: "Name of the test job in that workflow's runs (`<caller job> / e2e`)"
+        type: string
+        default: "e2e / e2e"
 
 jobs:
   retrigger:
@@ -32,6 +36,8 @@ jobs:
       && ((github.event.action == 'closed' && !github.event.pull_request.merged)
       || (github.event.action == 'edited' && github.event.changes.base.ref.from != ''))
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    # waits for the PR's run to finish before re-running part of it
+    timeout-minutes: 60
     permissions:
       actions: write
       pull-requests: read
@@ -44,38 +50,64 @@ jobs:
           BELOW_REF: ${{ github.event.changes.base.ref.from || github.event.pull_request.base.ref }}
           CI_WORKFLOW: ${{ inputs.ci-workflow }}
           DECIDE_JOB: ${{ inputs.decide-job }}
+          E2E_JOB: ${{ inputs.e2e-job }}
         run: |
           set -euo pipefail
-          below=$(gh pr list --repo "$REPO" --head "$BELOW_REF" --state open \
-            --json number,isDraft,headRefOid,headRepositoryOwner \
-            | jq -c --arg owner "${REPO%%/*}" '[.[] | select(.headRepositoryOwner.login == $owner)][0] // empty')
+          # The open PR whose head is that branch in this repo (not a fork's
+          # same-named branch); the API filters by owner, then by repo here.
+          pr_below() {
+            gh api "repos/$REPO/pulls?state=open&per_page=100&head=${REPO%%/*}:$BELOW_REF" \
+              | jq -c --arg repo "$REPO" '[.[] | select(.head.repo.full_name == $repo)][0] // empty'
+          }
+          below=$(pr_below)
           if [ -z "$below" ]; then
             echo "No open PR has $BELOW_REF as its head; nothing to do"
             exit 0
           fi
           number=$(jq -r .number <<<"$below")
-          sha=$(jq -r .headRefOid <<<"$below")
-          if [ "$(jq -r .isDraft <<<"$below")" = "true" ]; then
+          sha=$(jq -r .head.sha <<<"$below")
+          if [ "$(jq -r .draft <<<"$below")" = "true" ]; then
             echo "#$number is a draft; marking it ready runs its tests"
             exit 0
           fi
           # same-repo PRs only, as in e2e.yml's decision
-          above=$(gh pr list --repo "$REPO" --base "$BELOW_REF" --state open --json isCrossRepository \
+          above=$(gh pr list --repo "$REPO" --base "$BELOW_REF" --state open --limit 1000 --json isCrossRepository \
             -q '[.[] | select(.isCrossRepository | not)] | length')
           if [ "$above" != "0" ]; then
             echo "#$number still has $above open PR(s) stacked on it"
             exit 0
           fi
-          run=$(gh run list --repo "$REPO" --workflow "$CI_WORKFLOW" --commit "$sha" \
-            --event pull_request --limit 1 --json databaseId -q '.[0].databaseId // empty')
+          # The newest run of the CI workflow for that PR's branch and commit
+          # in this repo: a fork PR with the same commit has its own runs.
+          latest_run() {
+            gh api "repos/$REPO/actions/runs?head_sha=$sha&event=pull_request&per_page=100" \
+              | jq -r --arg repo "$REPO" --arg branch "$BELOW_REF" --arg wf "/$CI_WORKFLOW" '
+                  [.workflow_runs[]
+                   | select(.head_repository.full_name == $repo and .head_branch == $branch and (.path | endswith($wf)))]
+                  | sort_by(.created_at) | last | (.id // empty)'
+          }
+          run=$(latest_run)
           if [ -z "$run" ]; then
-            echo "#$number has no $CI_WORKFLOW run on $sha"
+            echo "::warning::#$number has no $CI_WORKFLOW run on $sha to re-run; push to it to test it"
             exit 0
           fi
           # A job can be re-run only once its run is done.
           gh run watch "$run" --repo "$REPO" --interval 30 > /dev/null || true
-          job=$(gh run view "$run" --repo "$REPO" --json jobs \
-            | jq -r --arg name "$DECIDE_JOB" '[.jobs[] | select(.name == $name)][0] | (.databaseId // empty)')
+          if [ "$(gh run view "$run" --repo "$REPO" --json status -q .status)" != "completed" ]; then
+            echo "::warning::Run $run of #$number didn't finish; re-run its \"$DECIDE_JOB\" job by hand"
+            exit 1
+          fi
+          # A push while waiting starts a newer run, which decides for itself.
+          if [ "$(pr_below | jq -r '.head.sha // empty')" != "$sha" ] || [ "$(latest_run)" != "$run" ]; then
+            echo "#$number has a newer run; it decides for itself"
+            exit 0
+          fi
+          jobs=$(gh run view "$run" --repo "$REPO" --json jobs)
+          if [ "$(jq -r --arg name "$E2E_JOB" '[.jobs[] | select(.name == $name)][0].conclusion // empty' <<<"$jobs")" = "success" ]; then
+            echo "Run $run of #$number already ran the tests"
+            exit 0
+          fi
+          job=$(jq -r --arg name "$DECIDE_JOB" '[.jobs[] | select(.name == $name)][0] | (.databaseId // empty)' <<<"$jobs")
           if [ -z "$job" ]; then
             echo "Run $run of #$number has no \"$DECIDE_JOB\" job (a release PR, or another caller job name)"
             exit 0

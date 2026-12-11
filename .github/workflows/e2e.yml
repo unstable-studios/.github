@@ -9,10 +9,17 @@ name: E2E
 # PR's gate is green, so the top's run covers the code below it. Other events
 # (push, workflow_dispatch) always run the tests.
 #
-# The caller grants `pull-requests: read` (the decision reads the PR and the
-# PRs based on it) and `packages: read` when it installs from GitHub Packages.
-# The job's result is success when the tests passed or the decision skipped
-# them, so a gate can require `needs.<job>.result == 'success'`.
+# The caller must grant `pull-requests: read` (the decision reads the PR and
+# the PRs based on it) and `packages: read` (the test job asks for it); a
+# called workflow can't raise permissions, so without them the run fails at
+# startup. The job's result is success when the tests passed or the decision
+# skipped them, so a gate can require `needs.<job>.result == 'success'`. For
+# a PR lower in a stack that green gate means "left to the top PR", not
+# "tested": merge a stack from its top (`gh stack merge`).
+#
+# The docs-only skip applies only to a PR into the default branch (and to
+# other events): a stack's top PR is diffed against the PR below, so a
+# docs-only top would otherwise leave the whole stack untested.
 #
 # The decision reads the PR's draft state from the API, not the event, so a
 # re-run of `decide` (e2e-stack-retrigger.yml) sees the PR as it is now.
@@ -87,6 +94,9 @@ jobs:
         id: filter
         if: inputs.skip-on-docs-only
         with:
+          # with the default `some`, `'**'` matches every file and the
+          # exclusions do nothing
+          predicate-quantifier: some-with-excludes
           filters: |
             code:
               - '**'
@@ -108,6 +118,8 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
           HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
           SKIP_DOCS: ${{ inputs.skip-on-docs-only }}
           CODE: ${{ steps.filter.outputs.code }}
           ONLY_TOP: ${{ inputs.only-stack-top }}
@@ -118,7 +130,8 @@ jobs:
             echo "run_e2e=$1: $2"
             exit 0
           }
-          if [ "$SKIP_DOCS" = "true" ] && [ "$CODE" != "true" ]; then
+          if [ "$SKIP_DOCS" = "true" ] && [ "$CODE" != "true" ] \
+            && { [ "$EVENT" != "pull_request" ] || [ "$BASE_REF" = "$DEFAULT_BRANCH" ]; }; then
             decide false "only non-code files changed"
           fi
           if [ "$EVENT" != "pull_request" ] || [ "$ONLY_TOP" != "true" ]; then
@@ -135,7 +148,7 @@ jobs:
           # Only PRs from branches in this repo count: anyone can open a fork
           # PR based on this branch, and that must not skip the tests here.
           # A same-repo branch needs write access, as a stack's branches do.
-          above=$(gh pr list --repo "$REPO" --base "$HEAD_REF" --state open --json number,isCrossRepository \
+          above=$(gh pr list --repo "$REPO" --base "$HEAD_REF" --state open --limit 1000 --json number,isCrossRepository \
             -q '[.[] | select(.isCrossRepository | not) | "#\(.number)"] | join(" ")')
           if [ -n "$above" ]; then
             decide false "#$PR is lower in a stack (under $above); the top PR runs the tests"

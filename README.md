@@ -407,9 +407,10 @@ jobs:
 ```
 
 - The `e2e` job's result is `success` when the tests passed or `decide` skipped them; it fails when they failed or `decide` failed, and is `cancelled` when a newer push cancelled the run. Its output `ran` says which.
-- A docs-only change skips the tests, as in `ci.yml` (`skip-on-docs-only`). `only-stack-top: false` runs them on every PR.
+- A docs-only PR into the default branch skips the tests (`skip-on-docs-only`). A PR into another branch doesn't: a stack's top PR is diffed against the PR below, and skipping it would leave the whole stack untested. `only-stack-top: false` runs them on every PR.
+- A lower PR's green gate means the tests are left to the top PR, not that they passed on it. Merge a stack from its top (`gh stack merge`); merging a lower PR on its own merges code the tests haven't run on.
 - `decide` reads the PR's draft state from the API, not from the event, so a re-run sees the PR as it is now.
-- A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes or moves to another base, the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: it re-runs the `decide` job of that PR's latest run, and GitHub re-runs the jobs that depend on it (the tests and the gate).
+- A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes or moves to another base, the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: it waits for that PR's latest run in this repo (up to an hour), and unless the tests already passed there or a newer run exists, re-runs its `decide` job; GitHub re-runs the jobs that depend on it (the tests and the gate). A re-run tests the merge commit the run started with. Runs older than 30 days can't be re-run: push to the PR instead.
 
 ```yaml
 # .github/workflows/e2e-stack-retrigger.yml
@@ -428,6 +429,7 @@ jobs:
     with:
       ci-workflow: ci.yml
       decide-job: e2e / decide
+      e2e-job: e2e / e2e
 ```
 
 ### CI for an Apple App
