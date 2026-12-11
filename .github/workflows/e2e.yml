@@ -3,9 +3,10 @@ name: E2E
 # Browser (Playwright) tests as their own job, apart from ci.yml's lint,
 # typecheck, build and unit tests. On a pull request the `decide` job runs
 # them only where they count: a ready (not draft) PR that is the top of a
-# stack or stands alone. A PR is lower in a stack when another open PR from a
-# branch in this repo (not a fork) has its head branch as its base; a fork PR
-# can't make a PR skip its tests. `gh stack merge` merges a stack only when the top
+# stack or stands alone. A PR is lower in a stack when another open, ready PR
+# from a branch in this repo (not a fork) has its head branch as its base and
+# contains its head commit; a fork PR can't make a PR skip its tests, and fork
+# PRs always run them. `gh stack merge` merges a stack only when the top
 # PR's gate is green, so the top's run covers the code below it. Other events
 # (push, workflow_dispatch) always run the tests.
 #
@@ -137,21 +138,34 @@ jobs:
           if [ "$EVENT" != "pull_request" ] || [ "$ONLY_TOP" != "true" ]; then
             decide true "$EVENT event"
           fi
-          if [ "$(gh pr view "$PR" --repo "$REPO" --json isDraft -q .isDraft)" = "true" ]; then
-            decide false "#$PR is a draft; marking it ready runs the tests"
-          fi
-          # A fork's branch can't be the base of a PR here; a same-named
-          # branch in this repo would be a different branch.
+          # Before the draft check: a fork PR on the same commit as one of
+          # ours must not leave a skipped, green ci-gate on that commit.
+          # (A fork's branch also can't be the base of a PR here.)
           if [ "$HEAD_REPO" != "$REPO" ]; then
             decide true "#$PR is from a fork"
           fi
-          # Only PRs from branches in this repo count: anyone can open a fork
-          # PR based on this branch, and that must not skip the tests here.
+          pr=$(gh pr view "$PR" --repo "$REPO" --json isDraft,headRefOid)
+          if [ "$(jq -r .isDraft <<<"$pr")" = "true" ]; then
+            decide false "#$PR is a draft; marking it ready runs the tests"
+          fi
+          head_sha=$(jq -r .headRefOid <<<"$pr")
+          # PRs stacked on this one that test its code: from a branch in this
+          # repo (anyone can open a fork PR on this branch), ready (a draft
+          # top skips its tests too), and containing this PR's head commit (a
+          # push here that the PR above doesn't have yet is untested there).
           # A same-repo branch needs write access, as a stack's branches do.
-          above=$(gh pr list --repo "$REPO" --base "$HEAD_REF" --state open --limit 1000 --json number,isCrossRepository \
-            -q '[.[] | select(.isCrossRepository | not) | "#\(.number)"] | join(" ")')
+          above=""
+          while read -r number sha; do
+            [ -n "$number" ] || continue
+            status=$(gh api "repos/$REPO/compare/$head_sha...$sha" -q .status)
+            if [ "$status" = "ahead" ] || [ "$status" = "identical" ]; then
+              above="$above #$number"
+            fi
+          done < <(gh pr list --repo "$REPO" --base "$HEAD_REF" --state open --limit 1000 \
+            --json number,headRefOid,isCrossRepository,isDraft \
+            -q '.[] | select((.isCrossRepository | not) and (.isDraft | not)) | "\(.number) \(.headRefOid)"')
           if [ -n "$above" ]; then
-            decide false "#$PR is lower in a stack (under $above); the top PR runs the tests"
+            decide false "#$PR is lower in a stack (under$above); the top PR runs the tests"
           fi
           decide true "#$PR is ready and the top of its stack (or alone)"
 

@@ -363,7 +363,7 @@ Outputs `download-url`, `artifact-id`, and `link-id` for downstream jobs. Set `R
 
 ### Browser Tests (E2E) Where They Count
 
-`e2e.yml` runs Playwright as its own job, apart from `ci.yml`'s lint, typecheck, build and unit tests, which run on every push. On a pull request its `decide` job runs the tests only for a PR that is ready (not a draft) and the top of its stack, or alone. A PR is lower in a stack when another open PR from a branch in this repo has its head branch as its base; fork PRs don't count, since anyone can open one on any branch and it would skip the tests. `gh stack merge` needs a green gate on every PR of the stack, and the top PR's run tests the code of all of them. Marking a draft ready (`ready_for_review`) starts the tests. Pushes and manual runs always run them.
+`e2e.yml` runs Playwright as its own job, apart from `ci.yml`'s lint, typecheck, build and unit tests, which run on every push. On a pull request its `decide` job runs the tests only for a PR that is ready (not a draft) and the top of its stack, or alone. A PR is lower in a stack when another open, ready PR from a branch in this repo has its head branch as its base and contains its head commit. Fork PRs don't count, since anyone can open one on any branch, and a fork PR always runs the tests itself; a draft above doesn't count, since it skips them too; nor does a PR above that doesn't have this PR's latest push yet. `gh stack merge` needs a green gate on every PR of the stack, and the top PR's run tests the code of all of them. Marking a draft ready (`ready_for_review`) starts the tests. Pushes and manual runs always run them.
 
 ```yaml
 # .github/workflows/ci.yml
@@ -377,11 +377,13 @@ permissions:
   packages: read
   pull-requests: read  # decide reads the PR and the PRs based on it
 
-# One group per PR at workflow level: a push cancels the run it replaces.
-# No job-level groups, none on the gate (#100).
+# One group per PR at workflow level. Only a push (a new head commit) cancels
+# the run in progress; other events can carry the same commit, and cancelling
+# a run on the head commit leaves a failed gate there (#100), so they wait.
+# No job-level groups, none on the gate.
 concurrency:
-  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 jobs:
   ci:
@@ -549,7 +551,7 @@ jobs:
 - **Package manager**: pnpm everywhere
 - **Runner**: All workflows respect `vars.RUNS_ON`, defaulting to `ubuntu-latest`, except the `check-runner` job of `publish-testflight.yml`, which always runs on `ubuntu-latest` so publishing doesn't depend on the Linux pool. It's set at the org level for private repos (`unstable-studios/echo-core`, decision 0007). `ci-apple.yml` needs a Mac and uses `vars.RUNS_ON_MACOS` the same way. `publish-testflight.yml` uses `vars.RUNS_ON_MACOS_PUBLISH`, a runner only publish jobs use, and takes a `runs-on` input to override it.
 - **Caching**: the pnpm store and Terraform plugin caches use GitHub's cache on GitHub-hosted runners only (`if: runner.environment == 'github-hosted'`). On self-hosted runners (echo-turbine) uploading to GitHub's cache took minutes per job; there, pnpm 11+ share a store on the host, and pnpm 10 keeps its store in the job's pod and downloads its packages every job (unstable-studios/echo-core#449). Follow the same rule for new `actions/cache` steps and `setup-*` `cache:` inputs.
-- **Concurrency**: the shared CI workflows (`ci.yml`, `e2e.yml`, `ci-apple.yml`) have no concurrency group, and no job in a workflow that feeds a required check (`ci-gate`) has one: a job-level group cancels a job inside a run whose gate then fails (#100). A caller may cancel superseded runs with one workflow-level group keyed on the PR number, `cancel-in-progress` on `pull_request` only (see Browser Tests): a newer push cancels the whole older run, and the required check is read from the newest commit, whose run completes. The shared deploy, release and TestFlight workflows never cancel a running deploy; a newer one replaces one still waiting. `preview-cloudflare.yml` cancels a superseded preview, since only the latest one matters. A repo's own deploy workflow sets its own rule.
+- **Concurrency**: the shared CI workflows (`ci.yml`, `e2e.yml`, `ci-apple.yml`) have no concurrency group, and no job in a workflow that feeds a required check (`ci-gate`) has one: a job-level group cancels a job inside a run whose gate then fails (#100). A caller may cancel superseded runs with one workflow-level group keyed on the PR number that cancels only on `synchronize` (see Browser Tests): a push of a new commit cancels the whole older run, whose failed gate is on an older commit, and the head commit's run completes. Other events (opened, reopened, ready_for_review, and the doubled events of `gh stack submit`) can carry the head commit of the run in progress; cancelling that run leaves a failed gate on the head commit that blocks the merge (#100), so they wait, and a waiting run that a newer one replaces never started and has no gate. The shared deploy, release and TestFlight workflows never cancel a running deploy; a newer one replaces one still waiting. `preview-cloudflare.yml` cancels a superseded preview, since only the latest one matters. A repo's own deploy workflow sets its own rule.
 - **Release PRs**: Use `release-pr-check.yml` instead of full CI — the code has already passed CI on the constituent commits. Identify a release PR by its author, branch prefix and source repository together (see Usage), never by branch name alone.
 - **Secrets**: Use `secrets: inherit` to pass all secrets from the caller. Doppler integration is opt-in via `doppler-project` input.
 - **Conventional commits**: Enforced via `commitlint.yml`. Repos should have `@commitlint/config-conventional` as a dev dependency.

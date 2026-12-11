@@ -70,9 +70,11 @@ jobs:
             echo "#$number is a draft; marking it ready runs its tests"
             exit 0
           fi
-          # same-repo PRs only, as in e2e.yml's decision
-          above=$(gh pr list --repo "$REPO" --base "$BELOW_REF" --state open --limit 1000 --json isCrossRepository \
-            -q '[.[] | select(.isCrossRepository | not)] | length')
+          # ready same-repo PRs only, as in e2e.yml's decision (which also
+          # checks that they contain the PR's head; a PR above that doesn't
+          # made its last run test it already)
+          above=$(gh pr list --repo "$REPO" --base "$BELOW_REF" --state open --limit 1000 --json isCrossRepository,isDraft \
+            -q '[.[] | select((.isCrossRepository | not) and (.isDraft | not))] | length')
           if [ "$above" != "0" ]; then
             echo "#$number still has $above open PR(s) stacked on it"
             exit 0
