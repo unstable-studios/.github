@@ -7,6 +7,8 @@ Org-level reusable GitHub Actions workflows for Unstable Studios.
 | Workflow | Purpose | Key Inputs |
 |----------|---------|------------|
 | [`ci.yml`](.github/workflows/ci.yml) | Lint, typecheck, build, test | `node-version`, `enable-matrix`, `doppler-project`, scripts |
+| [`e2e.yml`](.github/workflows/e2e.yml) | Playwright tests as their own job, on the top PR of a stack or a lone PR, once it's ready | `playwright-script`, `playwright-install-args`, `only-stack-top`, `doppler-project` |
+| [`e2e-stack-retrigger.yml`](.github/workflows/e2e-stack-retrigger.yml) | Run the tests on the PR below when the one above closes or moves | `ci-workflow`, `decide-job` |
 | [`ci-apple.yml`](.github/workflows/ci-apple.yml) | Run an Apple app's test script on a Mac with Xcode | `script`, `matrix`, `pull-request-matrix` |
 | [`release-please.yml`](.github/workflows/release-please.yml) | Automated versioning and changelogs | `config-file`, `manifest-file`, `mark-latest`, `environment` |
 | [`release-pr-check.yml`](.github/workflows/release-pr-check.yml) | Lightweight gate for release PRs (skip full CI) | `manifest-file`, `release-app-login` |
@@ -359,6 +361,79 @@ jobs:
 
 Outputs `download-url`, `artifact-id`, and `link-id` for downstream jobs. Set `RELAY_API_SECRET` as a repo or org secret.
 
+### Browser Tests (E2E) Where They Count
+
+`e2e.yml` runs Playwright as its own job, apart from `ci.yml`'s lint, typecheck, build and unit tests, which run on every push. On a pull request its `decide` job runs the tests only for a PR that is ready (not a draft) and the top of its stack, or alone. A PR is lower in a stack when another open, ready PR from a branch in this repo has its head branch as its base and contains its head commit. Fork PRs don't count, since anyone can open one on any branch, and a fork PR always runs the tests itself; a draft above doesn't count, since it skips them too; nor does a PR above that doesn't have this PR's latest push yet. `gh stack merge` needs a green gate on every PR of the stack, and the top PR's run tests the code of all of them. Marking a draft ready (`ready_for_review`) starts the tests. Pushes and manual runs always run them.
+
+```yaml
+# .github/workflows/ci.yml
+name: CI
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+  packages: read
+  pull-requests: read  # decide reads the PR and the PRs based on it
+
+# One group per PR at workflow level. Only a push (a new head commit) cancels
+# the run in progress; other events can carry the same commit, and cancelling
+# a run on the head commit leaves a failed gate there (#100), so they wait.
+# No job-level groups, none on the gate.
+concurrency:
+  group: ${{ github.workflow }}-pr-${{ github.event.pull_request.number }}
+  cancel-in-progress: ${{ github.event.action == 'synchronize' }}
+
+jobs:
+  ci:
+    uses: unstable-studios/.github/.github/workflows/ci.yml@main
+    secrets: inherit
+
+  e2e:
+    uses: unstable-studios/.github/.github/workflows/e2e.yml@main
+    with:
+      playwright-script: pnpm e2e
+      playwright-install-args: chromium --with-deps
+    secrets: inherit
+
+  ci-gate:
+    if: always()
+    needs: [ci, e2e]
+    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    steps:
+      - run: '[ "$CI" = success ] && [ "$E2E" = success ]'
+        env:
+          CI: ${{ needs.ci.result }}
+          E2E: ${{ needs.e2e.result }}
+```
+
+- The `e2e` job's result is `success` when the tests passed or `decide` skipped them; it fails when they failed or `decide` failed, and is `cancelled` when a newer push cancelled the run. Its output `ran` says which.
+- A docs-only PR into the default branch skips the tests (`skip-on-docs-only`). A PR into another branch doesn't: a stack's top PR is diffed against the PR below, and skipping it would leave the whole stack untested. `only-stack-top: false` runs them on every PR.
+- A lower PR's green gate means the tests are left to the top PR, not that they passed on it. Merge a stack from its top (`gh stack merge`); merging a lower PR on its own merges code the tests haven't run on.
+- `decide` reads the PR's draft state from the API, not from the event, so a re-run sees the PR as it is now.
+- A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes, moves to another base or goes back to draft, the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: it waits for that PR's latest run in this repo (up to an hour), and unless the tests already passed there or a newer run exists, re-runs its `decide` job; GitHub re-runs the jobs that depend on it (the tests and the gate). A re-run tests the merge commit the run started with. Runs older than 30 days can't be re-run: push to the PR instead.
+
+```yaml
+# .github/workflows/e2e-stack-retrigger.yml
+name: E2E stack retrigger
+on:
+  pull_request:
+    types: [closed, edited, converted_to_draft]
+
+permissions:
+  actions: write
+  pull-requests: read
+
+jobs:
+  retrigger:
+    uses: unstable-studios/.github/.github/workflows/e2e-stack-retrigger.yml@main
+    with:
+      ci-workflow: ci.yml
+      decide-job: e2e / decide
+      e2e-job: e2e / e2e
+```
+
 ### CI for an Apple App
 
 ```yaml
@@ -476,7 +551,7 @@ jobs:
 - **Package manager**: pnpm everywhere
 - **Runner**: All workflows respect `vars.RUNS_ON`, defaulting to `ubuntu-latest`, except the `check-runner` job of `publish-testflight.yml`, which always runs on `ubuntu-latest` so publishing doesn't depend on the Linux pool. It's set at the org level for private repos (`unstable-studios/echo-core`, decision 0007). `ci-apple.yml` needs a Mac and uses `vars.RUNS_ON_MACOS` the same way. `publish-testflight.yml` uses `vars.RUNS_ON_MACOS_PUBLISH`, a runner only publish jobs use, and takes a `runs-on` input to override it.
 - **Caching**: the pnpm store and Terraform plugin caches use GitHub's cache on GitHub-hosted runners only (`if: runner.environment == 'github-hosted'`). On self-hosted runners (echo-turbine) uploading to GitHub's cache took minutes per job; there, pnpm 11+ share a store on the host, and pnpm 10 keeps its store in the job's pod and downloads its packages every job (unstable-studios/echo-core#449). Follow the same rule for new `actions/cache` steps and `setup-*` `cache:` inputs.
-- **Concurrency**: CI workflows that feed a required check (`ci-gate`) have no concurrency group, because a cancelled run fails that check (#100); duplicate and superseded runs run to completion. The shared deploy, release and TestFlight workflows never cancel a running deploy; a newer one replaces one still waiting. `preview-cloudflare.yml` cancels a superseded preview, since only the latest one matters. A repo's own deploy workflow sets its own rule.
+- **Concurrency**: the shared CI workflows (`ci.yml`, `e2e.yml`, `ci-apple.yml`) have no concurrency group, and no job in a workflow that feeds a required check (`ci-gate`) has one: a job-level group cancels a job inside a run whose gate then fails (#100). A caller may cancel superseded runs with one workflow-level group keyed on the PR number that cancels only on `synchronize` (see Browser Tests): a push of a new commit cancels the whole older run, whose failed gate is on an older commit, and the head commit's run completes. Other events (opened, reopened, ready_for_review, and the doubled events of `gh stack submit`) can carry the head commit of the run in progress; cancelling that run leaves a failed gate on the head commit that blocks the merge (#100), so they wait, and a waiting run that a newer one replaces never started and has no gate. The shared deploy, release and TestFlight workflows never cancel a running deploy; a newer one replaces one still waiting. `preview-cloudflare.yml` cancels a superseded preview, since only the latest one matters. A repo's own deploy workflow sets its own rule.
 - **Release PRs**: Use `release-pr-check.yml` instead of full CI — the code has already passed CI on the constituent commits. Identify a release PR by its author, branch prefix and source repository together (see Usage), never by branch name alone.
 - **Secrets**: Use `secrets: inherit` to pass all secrets from the caller. Doppler integration is opt-in via `doppler-project` input.
 - **Conventional commits**: Enforced via `commitlint.yml`. Repos should have `@commitlint/config-conventional` as a dev dependency.

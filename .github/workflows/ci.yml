@@ -36,11 +36,11 @@ on:
         type: string
         default: ""
       install-playwright:
-        description: "Install Playwright browsers for E2E tests"
+        description: "Install Playwright browsers for E2E tests in this job (e2e.yml runs them as their own job)"
         type: boolean
         default: false
       playwright-script:
-        description: "Playwright E2E test command (empty to skip)"
+        description: "Playwright E2E test command, run in this job (empty to skip; e2e.yml runs them as their own job)"
         type: string
         default: ""
       doppler-project:
@@ -67,7 +67,11 @@ on:
       DOPPLER_TOKEN:
         required: false
 
-# No concurrency group: a run cancelled by one fails the caller's required gate check (unstable-studios/.github#100); duplicate and superseded runs run to completion.
+# No concurrency group, here or on any job: a group in a called workflow acts
+# on the caller's job, and a job cancelled inside a run fails the caller's
+# required gate check (unstable-studios/.github#100). A caller that wants
+# superseded runs cancelled sets one workflow-level group keyed on the PR
+# (README, Browser Tests).
 
 jobs:
   changes:
