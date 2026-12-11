@@ -412,14 +412,14 @@ jobs:
 - A docs-only PR into the default branch skips the tests (`skip-on-docs-only`). A PR into another branch doesn't: a stack's top PR is diffed against the PR below, and skipping it would leave the whole stack untested. `only-stack-top: false` runs them on every PR.
 - A lower PR's green gate means the tests are left to the top PR, not that they passed on it. Merge a stack from its top (`gh stack merge`); merging a lower PR on its own merges code the tests haven't run on.
 - `decide` reads the PR's draft state from the API, not from the event, so a re-run sees the PR as it is now.
-- A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes or moves to another base, the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: it waits for that PR's latest run in this repo (up to an hour), and unless the tests already passed there or a newer run exists, re-runs its `decide` job; GitHub re-runs the jobs that depend on it (the tests and the gate). A re-run tests the merge commit the run started with. Runs older than 30 days can't be re-run: push to the PR instead.
+- A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes, moves to another base or goes back to draft, the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: it waits for that PR's latest run in this repo (up to an hour), and unless the tests already passed there or a newer run exists, re-runs its `decide` job; GitHub re-runs the jobs that depend on it (the tests and the gate). A re-run tests the merge commit the run started with. Runs older than 30 days can't be re-run: push to the PR instead.
 
 ```yaml
 # .github/workflows/e2e-stack-retrigger.yml
 name: E2E stack retrigger
 on:
   pull_request:
-    types: [closed, edited]
+    types: [closed, edited, converted_to_draft]
 
 permissions:
   actions: write
