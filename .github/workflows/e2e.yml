@@ -172,7 +172,9 @@ jobs:
   e2e:
     needs: decide
     if: needs.decide.outputs.run_e2e == 'true'
-    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    # E2E_RUNS_ON: a pool that caps how many e2e jobs run at once (echo-turbine-e2e in
+    # unstable-studios/echo-core), since each runs a pool of browsers. Else the CI pool.
+    runs-on: ${{ vars.E2E_RUNS_ON || vars.RUNS_ON || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: read
