@@ -56,7 +56,7 @@ on:
         type: boolean
         default: true
       release-app-login:
-        description: "Login of the GitHub App that opens the caller's release PRs, such as dragonfoot-studios-release[bot]. A release PR gets release-pr-check.yml's checks instead of the full CI"
+        description: "Login of the GitHub App that opens the caller's release PRs, such as dragonfoot-studios-release[bot]. A release PR whose commits are all the app's gets the release checks instead of the full CI"
         type: string
         default: "unstable-studios-release[bot]"
       manifest-file:
@@ -83,8 +83,9 @@ on:
 
 # One job, so a pull request starts one runner: the path check and the
 # release-PR check are its first steps, and a docs-only PR ends there with
-# success, so a required check on this job still reports. (A skipped job, or
-# a skipped workflow, leaves a required check pending.)
+# success, so a required check on this job still reports. (When a caller's
+# job that calls this workflow is skipped, the "ci / CI" check is never
+# created and a required check on it stays pending.)
 jobs:
   ci:
     name: CI
@@ -120,8 +121,9 @@ jobs:
             code:
               - '**'
               - '!**/*.md'
-              - '!**/docs/**'
-              - '!**/LICENSE*'
+              # Root docs/ only: a package named docs (echo-libs) is code.
+              - '!docs/**'
+              - '!LICENSE*'
               - '!**/.editorconfig'
               - '!**/.vscode/**'
               - '!**/CLAUDE.md'
@@ -136,7 +138,9 @@ jobs:
       # app commits through the API). The author alone is the commit's email,
       # which anyone can set, and "verified" alone also covers a person's own
       # signing key. A commit anyone else pushed runs full CI, and so does a PR
-      # past the 250 commits the API lists.
+      # past the 250 commits the API lists. The commits are those between the
+      # event's base and head SHAs, not the PR's live list, which can lag a
+      # push.
       - name: Decide
         id: mode
         working-directory: .
@@ -145,15 +149,16 @@ jobs:
           FILTERED: ${{ steps.changes.conclusion == 'success' }}
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PR_COMMITS: ${{ github.event.pull_request.commits }}
           APP_LOGIN: ${{ inputs.release-app-login }}
         run: |
           if [ "$IS_RELEASE_PR" = true ]; then
             if [ "$PR_COMMITS" -ge 250 ]; then others="(250 or more commits)"
             else
-              others=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
-                --jq '.[] | select((.author.login != env.APP_LOGIN and .author.login != "release-please[bot]")
+              others=$(gh api "repos/$REPO/compare/$BASE_SHA...$HEAD_SHA" \
+                --jq '.commits[] | select((.author.login != env.APP_LOGIN and .author.login != "release-please[bot]")
                   or .committer.login != "web-flow" or .commit.verification.verified != true) | .sha')
             fi
             if [ -z "$others" ]; then mode=release
@@ -167,7 +172,7 @@ jobs:
           echo "mode=$mode" >> "$GITHUB_OUTPUT"
           if [ "$mode" = skip ]; then echo "CI skipped: only non-code files changed"; fi
 
-      # Release PR checks, the same as release-pr-check.yml.
+      # Release PR checks: release-pr-check.yml's, plus the commit check above.
       - name: Validate manifest exists
         if: steps.mode.outputs.mode == 'release'
         working-directory: .

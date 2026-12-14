@@ -107,8 +107,9 @@ jobs:
             code:
               - '**'
               - '!**/*.md'
-              - '!**/docs/**'
-              - '!**/LICENSE*'
+              # Root docs/ only: a package named docs (echo-libs) is code.
+              - '!docs/**'
+              - '!LICENSE*'
               - '!**/.editorconfig'
               - '!**/.vscode/**'
               - '!**/CLAUDE.md'
