@@ -208,7 +208,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
-          if ! gh pr diff "$PR_NUMBER" --name-only | grep -q 'CHANGELOG.md'; then
+          CHANGED_FILES=$(gh pr diff "$PR_NUMBER" --name-only)
+          if ! grep -q 'CHANGELOG.md' <<<"$CHANGED_FILES"; then
             echo "::error::No CHANGELOG.md changes found in this release PR"
             exit 1
           fi
