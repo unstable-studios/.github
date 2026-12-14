@@ -51,14 +51,22 @@ on:
         description: "Doppler config environment (e.g. ci, staging)"
         type: string
         default: "ci"
-      enable-matrix:
-        description: "Run lint/typecheck/build/test as separate matrix jobs"
-        type: boolean
-        default: false
       skip-on-docs-only:
-        description: "Skip CI when PR only touches docs/non-code files"
+        description: "End early, with success, when a pull request only touches docs and other non-code files"
         type: boolean
         default: true
+      release-app-login:
+        description: "Login of the GitHub App that opens the caller's release PRs, such as dragonfoot-studios-release[bot]. A release PR gets release-pr-check.yml's checks instead of the full CI"
+        type: string
+        default: "unstable-studios-release[bot]"
+      manifest-file:
+        description: "Path to .release-please-manifest.json, checked on release PRs"
+        type: string
+        default: ".release-please-manifest.json"
+      timeout-minutes:
+        description: "Job timeout"
+        type: number
+        default: 30
       registry-url:
         description: "npm registry URL for authentication (e.g. https://npm.pkg.github.com for GitHub Packages)"
         type: string
@@ -73,17 +81,41 @@ on:
 # superseded runs cancelled sets one workflow-level group keyed on the PR
 # (README, Browser Tests).
 
+# One job, so a pull request starts one runner: the path check and the
+# release-PR check are its first steps, and a docs-only PR ends there with
+# success, so a required check on this job still reports. (A skipped job, or
+# a skipped workflow, leaves a required check pending.)
 jobs:
-  changes:
+  ci:
+    name: CI
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
-    outputs:
-      code: ${{ steps.filter.outputs.code }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    env:
+      # A release PR is one the release app opened, from a release-please
+      # branch of this repository, never the branch name alone: anyone who
+      # can open a PR can pick one.
+      IS_RELEASE_PR: >-
+        ${{ github.event_name == 'pull_request'
+        && (github.event.pull_request.user.login == inputs.release-app-login
+        || github.event.pull_request.user.login == 'release-please[bot]')
+        && startsWith(github.event.pull_request.head.ref, 'release-please')
+        && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@v7
 
       - uses: dorny/paths-filter@v4
-        id: filter
+        id: changes
+        if: >-
+          github.event_name == 'pull_request'
+          && inputs.skip-on-docs-only
+          && env.IS_RELEASE_PR != 'true'
         with:
+          # A file counts as code only if it matches every rule. With the
+          # default ("some"), '**' alone matches everything.
+          predicate-quantifier: every
           filters: |
             code:
               - '**'
@@ -97,22 +129,70 @@ jobs:
               - '!**/.prettierignore'
               - '!**/.gitignore'
 
-  ci:
-    needs: changes
-    if: >-
-      !inputs.enable-matrix
-      && (needs.changes.outputs.code == 'true' || !inputs.skip-on-docs-only)
-    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
-    defaults:
-      run:
-        working-directory: ${{ inputs.working-directory }}
-    steps:
-      - uses: actions/checkout@v7
+      # full: lint, typecheck, build and test. release: the release PR checks
+      # only (its commits already passed CI). skip: docs only.
+      - name: Decide
+        id: mode
+        working-directory: .
+        env:
+          CODE: ${{ steps.changes.outputs.code }}
+          FILTERED: ${{ steps.changes.conclusion == 'success' }}
+        run: |
+          if [ "$IS_RELEASE_PR" = true ]; then mode=release
+          elif [ "$FILTERED" = true ] && [ "$CODE" != true ]; then mode=skip
+          else mode=full
+          fi
+          echo "mode=$mode" >> "$GITHUB_OUTPUT"
+          if [ "$mode" = skip ]; then echo "CI skipped: only non-code files changed"; fi
 
+      # Release PR checks, the same as release-pr-check.yml.
+      - name: Validate manifest exists
+        if: steps.mode.outputs.mode == 'release'
+        working-directory: .
+        env:
+          MANIFEST_FILE: ${{ inputs.manifest-file }}
+        run: |
+          if [ ! -f "$MANIFEST_FILE" ]; then
+            echo "::error::Release manifest not found at $MANIFEST_FILE"
+            exit 1
+          fi
+          echo "Manifest found:"
+          cat "$MANIFEST_FILE"
+
+      - name: Validate PR title
+        if: steps.mode.outputs.mode == 'release'
+        working-directory: .
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        # Accepts "chore(release): <anything>" and "chore: release ..." with
+        # any scope or none; release-please's default is
+        # "chore(main): release 1.12.0".
+        run: |
+          if ! grep -qE '^chore(\(release\): |(\([^()]+\))?: release )' <<<"$PR_TITLE"; then
+            echo "::error::Release PR title doesn't match expected pattern: $PR_TITLE"
+            exit 1
+          fi
+          echo "PR title valid: $PR_TITLE"
+
+      - name: Validate CHANGELOG updated
+        if: steps.mode.outputs.mode == 'release'
+        working-directory: .
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if ! gh pr diff "$PR_NUMBER" --name-only | grep -q 'CHANGELOG.md'; then
+            echo "::error::No CHANGELOG.md changes found in this release PR"
+            exit 1
+          fi
+          echo "CHANGELOG.md updated"
+
+      # Full CI.
       # Shared setup: setup-node -> packageManager-aware pnpm version
       # resolution -> pnpm/action-setup -> store cache -> GitHub Packages
       # lockfile guard. See .github/actions/setup-pnpm.
       - uses: unstable-studios/.github/.github/actions/setup-pnpm@main
+        if: steps.mode.outputs.mode == 'full'
         with:
           node-version: ${{ inputs.node-version }}
           pnpm-version: ${{ inputs.pnpm-version }}
@@ -120,123 +200,49 @@ jobs:
           working-directory: ${{ inputs.working-directory }}
 
       - name: Install dependencies
+        if: steps.mode.outputs.mode == 'full'
         run: pnpm install --frozen-lockfile
         env:
           NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Setup Doppler
-        if: inputs.doppler-project != ''
+        if: steps.mode.outputs.mode == 'full' && inputs.doppler-project != ''
         uses: dopplerhq/cli-action@v4
 
       - name: Lint
-        if: inputs.lint-script != ''
+        if: steps.mode.outputs.mode == 'full' && inputs.lint-script != ''
         run: ${{ inputs.doppler-project != '' && format('doppler run -p {0} -c {1} -- ', inputs.doppler-project, inputs.doppler-config) || '' }}${{ inputs.lint-script }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
 
       - name: Typecheck
-        if: inputs.typecheck-script != ''
+        if: steps.mode.outputs.mode == 'full' && inputs.typecheck-script != ''
         run: ${{ inputs.doppler-project != '' && format('doppler run -p {0} -c {1} -- ', inputs.doppler-project, inputs.doppler-config) || '' }}${{ inputs.typecheck-script }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
 
       - name: Build
-        if: inputs.build-script != ''
+        if: steps.mode.outputs.mode == 'full' && inputs.build-script != ''
         run: ${{ inputs.doppler-project != '' && format('doppler run -p {0} -c {1} -- ', inputs.doppler-project, inputs.doppler-config) || '' }}${{ inputs.build-script }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
 
       - name: Post-build
-        if: inputs.post-build-script != ''
+        if: steps.mode.outputs.mode == 'full' && inputs.post-build-script != ''
         run: ${{ inputs.post-build-script }}
 
       - name: Test
-        if: inputs.test-script != ''
+        if: steps.mode.outputs.mode == 'full' && inputs.test-script != ''
         run: ${{ inputs.doppler-project != '' && format('doppler run -p {0} -c {1} -- ', inputs.doppler-project, inputs.doppler-config) || '' }}${{ inputs.test-script }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
 
       - name: Install Playwright browsers
-        if: inputs.install-playwright
+        if: steps.mode.outputs.mode == 'full' && inputs.install-playwright
         run: pnpm exec playwright install --with-deps
 
       - name: E2E tests
-        if: inputs.playwright-script != ''
+        if: steps.mode.outputs.mode == 'full' && inputs.playwright-script != ''
         run: ${{ inputs.doppler-project != '' && format('doppler run -p {0} -c {1} -- ', inputs.doppler-project, inputs.doppler-config) || '' }}${{ inputs.playwright-script }}
         env:
           DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-
-  ci-matrix:
-    needs: changes
-    if: >-
-      inputs.enable-matrix
-      && (needs.changes.outputs.code == 'true' || !inputs.skip-on-docs-only)
-    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: Lint
-            script: lint-script
-          - name: Typecheck
-            script: typecheck-script
-          - name: Build
-            script: build-script
-          - name: Test
-            script: test-script
-    name: ${{ matrix.name }}
-    defaults:
-      run:
-        working-directory: ${{ inputs.working-directory }}
-    steps:
-      - uses: actions/checkout@v7
-
-      # Shared setup: setup-node -> packageManager-aware pnpm version
-      # resolution -> pnpm/action-setup -> store cache -> GitHub Packages
-      # lockfile guard. See .github/actions/setup-pnpm.
-      - uses: unstable-studios/.github/.github/actions/setup-pnpm@main
-        with:
-          node-version: ${{ inputs.node-version }}
-          pnpm-version: ${{ inputs.pnpm-version }}
-          registry-url: ${{ inputs.registry-url || '' }}
-          working-directory: ${{ inputs.working-directory }}
-
-      - name: Install dependencies
-        run: pnpm install --frozen-lockfile
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Setup Doppler
-        if: inputs.doppler-project != '' && inputs[matrix.script] != ''
-        uses: dopplerhq/cli-action@v4
-
-      - name: ${{ matrix.name }}
-        if: inputs[matrix.script] != ''
-        run: ${{ inputs.doppler-project != '' && format('doppler run -p {0} -c {1} -- ', inputs.doppler-project, inputs.doppler-config) || '' }}${{ inputs[matrix.script] }}
-        env:
-          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
-
-  # Stable check for branch protection. Succeeds when CI passes or
-  # when CI is skipped because only non-code files changed.
-  ci-ok:
-    if: always()
-    needs: [changes, ci, ci-matrix]
-    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
-    steps:
-      - run: |
-          if [ "$CODE_CHANGED" != "true" ]; then
-            echo "CI skipped — only non-code files changed"
-            exit 0
-          fi
-          if [ "$CI_RESULT" = "success" ] || [ "$CI_RESULT" = "skipped" ]; then
-            if [ "$MATRIX_RESULT" = "success" ] || [ "$MATRIX_RESULT" = "skipped" ]; then
-              echo "CI passed"
-              exit 0
-            fi
-          fi
-          echo "CI failed"
-          exit 1
-        env:
-          CODE_CHANGED: ${{ needs.changes.outputs.code }}
-          CI_RESULT: ${{ needs.ci.result }}
-          MATRIX_RESULT: ${{ needs.ci-matrix.result }}
