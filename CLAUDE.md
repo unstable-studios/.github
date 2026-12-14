@@ -22,7 +22,7 @@ README.md              # Usage docs and examples
 - All user-controlled inputs (PR titles, branch names) are passed via `env:` variables, never interpolated directly in `run:` blocks
 - Doppler integration is opt-in via `doppler-project` input
 - `ci.yml` is one job (`ci / CI`, the check callers require): a pull request starts one runner. Its path check and release-PR check are steps, never jobs of their own. Every job in every shared workflow sets `timeout-minutes`
-- Release PRs skip full CI: `ci.yml` runs the release checks in its one job, and `release-pr-check.yml` is the same checks for callers of other test workflows. A release PR is identified by author (`github.event.pull_request.user.login` is the release app's bot, `release-app-login` in `release-pr-check.yml`), head branch prefix `release-please` and `head.repo.full_name == github.repository`, never by branch name alone
+- Release PRs skip full CI: `ci.yml` runs the release checks in its one job, only while every commit on the PR is the release app's (authored by it, committed and signed by GitHub as `web-flow`; else full CI). `release-pr-check.yml` has the same checks without that commit check, for callers of other test workflows. Both take `release-app-login`. A release PR is identified by author (`github.event.pull_request.user.login` is the release app's bot, `release-app-login` in `release-pr-check.yml`), head branch prefix `release-please` and `head.repo.full_name == github.repository`, never by branch name alone
 
 ## Editing Workflows
 
