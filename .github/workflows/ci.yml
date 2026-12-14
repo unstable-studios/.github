@@ -132,7 +132,11 @@ jobs:
       # full: lint, typecheck, build and test. release: the release PR checks
       # only (its commits already passed CI). skip: docs only.
       # A release PR gets release mode only while every commit on it is the
-      # release app's: a commit anyone else pushed to the branch runs full CI.
+      # release app's: authored by it and signed by GitHub as web-flow (the
+      # app commits through the API). The author alone is the commit's email,
+      # which anyone can set, and "verified" alone also covers a person's own
+      # signing key. A commit anyone else pushed runs full CI, and so does a PR
+      # past the 250 commits the API lists.
       - name: Decide
         id: mode
         working-directory: .
@@ -142,14 +146,19 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_COMMITS: ${{ github.event.pull_request.commits }}
           APP_LOGIN: ${{ inputs.release-app-login }}
         run: |
           if [ "$IS_RELEASE_PR" = true ]; then
-            others=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
-              --jq '.[] | select(.author.login != env.APP_LOGIN and .author.login != "release-please[bot]") | .sha')
+            if [ "$PR_COMMITS" -ge 250 ]; then others="(250 or more commits)"
+            else
+              others=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
+                --jq '.[] | select((.author.login != env.APP_LOGIN and .author.login != "release-please[bot]")
+                  or .committer.login != "web-flow" or .commit.verification.verified != true) | .sha')
+            fi
             if [ -z "$others" ]; then mode=release
             else
-              echo "::notice::Release PR has commits not by $APP_LOGIN, so it gets full CI: $(echo "$others" | tr '\n' ' ')"
+              echo "::notice::Release PR has commits not signed by $APP_LOGIN, so it gets full CI: $(echo "$others" | tr '\n' ' ')"
               mode=full
             fi
           elif [ "$FILTERED" = true ] && [ "$CODE" != true ]; then mode=skip
