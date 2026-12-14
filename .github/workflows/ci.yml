@@ -131,14 +131,27 @@ jobs:
 
       # full: lint, typecheck, build and test. release: the release PR checks
       # only (its commits already passed CI). skip: docs only.
+      # A release PR gets release mode only while every commit on it is the
+      # release app's: a commit anyone else pushed to the branch runs full CI.
       - name: Decide
         id: mode
         working-directory: .
         env:
           CODE: ${{ steps.changes.outputs.code }}
           FILTERED: ${{ steps.changes.conclusion == 'success' }}
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          APP_LOGIN: ${{ inputs.release-app-login }}
         run: |
-          if [ "$IS_RELEASE_PR" = true ]; then mode=release
+          if [ "$IS_RELEASE_PR" = true ]; then
+            others=$(gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/commits" \
+              --jq '.[] | select(.author.login != env.APP_LOGIN and .author.login != "release-please[bot]") | .sha')
+            if [ -z "$others" ]; then mode=release
+            else
+              echo "::notice::Release PR has commits not by $APP_LOGIN, so it gets full CI: $(echo "$others" | tr '\n' ' ')"
+              mode=full
+            fi
           elif [ "$FILTERED" = true ] && [ "$CODE" != true ]; then mode=skip
           else mode=full
           fi

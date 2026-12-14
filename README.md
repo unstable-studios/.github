@@ -45,7 +45,7 @@ jobs:
 Require the check `ci / CI` in the repo's ruleset. It is the only job a pull request starts, and it always reports:
 
 - A docs-only pull request (Markdown, `docs/`, licenses and editor files) ends after the path check, with success (`skip-on-docs-only`).
-- A release PR gets the release checks instead of the full CI, since its commits already passed: the manifest exists, the title matches, `CHANGELOG.md` changed. A PR counts as a release PR only when all three hold: the release app (`release-app-login`, or `release-please[bot]`) opened it, its head branch starts with `release-please`, and the branch is in this repository, not a fork. Never decide on the branch name alone: anyone who can open a PR can name a branch `release-please-x`. A repo whose release PRs come from another app passes its login:
+- A release PR gets the release checks instead of the full CI, since its commits already passed: the manifest exists, the title matches, `CHANGELOG.md` changed. Only while every commit on it is the release app's: once anyone else pushes to the branch, it gets the full CI. A PR counts as a release PR only when all three hold: the release app (`release-app-login`, or `release-please[bot]`) opened it, its head branch starts with `release-please`, and the branch is in this repository, not a fork. Never decide on the branch name alone: anyone who can open a PR can name a branch `release-please-x`. A repo whose release PRs come from another app passes its login:
 
 ```yaml
     uses: unstable-studios/.github/.github/workflows/ci.yml@main
