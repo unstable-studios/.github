@@ -15,6 +15,7 @@ on:
 jobs:
   validate:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 10
     steps:
       # A release PR is one the release app opened, from a release-please branch
       # of this repository. A branch name alone is not enough: anyone who can open

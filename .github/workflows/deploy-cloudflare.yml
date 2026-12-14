@@ -3,6 +3,10 @@ name: Deploy Cloudflare
 on:
   workflow_call:
     inputs:
+      timeout-minutes:
+        description: "Job timeout. A timeout mid-deploy leaves it half done: raise it for a slow deploy rather than hit it"
+        type: number
+        default: 30
       node-version:
         description: "Node.js version"
         type: string
@@ -81,6 +85,7 @@ concurrency:
 jobs:
   deploy:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     environment: ${{ inputs.environment }}
     defaults:
       run:

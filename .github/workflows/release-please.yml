@@ -62,6 +62,7 @@ concurrency:
 jobs:
   release-please:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 15
     environment: ${{ inputs.environment }}
     outputs:
       releases_created: ${{ steps.release.outputs.releases_created }}
