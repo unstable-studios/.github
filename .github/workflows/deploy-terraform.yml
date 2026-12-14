@@ -3,6 +3,10 @@ name: Deploy Terraform
 on:
   workflow_call:
     inputs:
+      timeout-minutes:
+        description: "Job timeout. A timeout mid-deploy leaves it half done: raise it for a slow deploy rather than hit it"
+        type: number
+        default: 60
       working-directory:
         description: "Terraform working directory"
         type: string
@@ -61,7 +65,7 @@ concurrency:
 jobs:
   terraform:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
-    timeout-minutes: 60
+    timeout-minutes: ${{ inputs.timeout-minutes }}
     environment: ${{ inputs.environment }}
     permissions:
       contents: read
