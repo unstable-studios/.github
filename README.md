@@ -6,12 +6,12 @@ Org-level reusable GitHub Actions workflows for Unstable Studios.
 
 | Workflow | Purpose | Key Inputs |
 |----------|---------|------------|
-| [`ci.yml`](.github/workflows/ci.yml) | Lint, typecheck, build, test | `node-version`, `enable-matrix`, `doppler-project`, scripts |
+| [`ci.yml`](.github/workflows/ci.yml) | Lint, typecheck, build, test in one job; release PRs get the release checks, docs-only PRs end early | `node-version`, `doppler-project`, scripts, `release-app-login`, `timeout-minutes` |
 | [`e2e.yml`](.github/workflows/e2e.yml) | Playwright tests as their own job, on the top PR of a stack or a lone PR, once it's ready | `playwright-script`, `playwright-install-args`, `only-stack-top`, `doppler-project` |
 | [`e2e-stack-retrigger.yml`](.github/workflows/e2e-stack-retrigger.yml) | Run the tests on the PR below when the one above closes or moves | `ci-workflow`, `decide-job` |
 | [`ci-apple.yml`](.github/workflows/ci-apple.yml) | Run an Apple app's test script on a Mac with Xcode | `script`, `matrix`, `pull-request-matrix` |
 | [`release-please.yml`](.github/workflows/release-please.yml) | Automated versioning and changelogs | `config-file`, `manifest-file`, `mark-latest`, `environment` |
-| [`release-pr-check.yml`](.github/workflows/release-pr-check.yml) | Lightweight gate for release PRs (skip full CI) | `manifest-file`, `release-app-login` |
+| [`release-pr-check.yml`](.github/workflows/release-pr-check.yml) | Release PR checks for callers whose tests aren't `ci.yml` (`ci-apple.yml`, a repo's own jobs) | `manifest-file`, `release-app-login` |
 | [`commitlint.yml`](.github/workflows/commitlint.yml) | Conventional commit enforcement | `config-file`, `registry-url` |
 | [`publish-npm.yml`](.github/workflows/publish-npm.yml) | Publish to GitHub Packages | `package-filter`, `registry-url` |
 | [`deploy-cloudflare.yml`](.github/workflows/deploy-cloudflare.yml) | Workers deploy + migrations | `migration-command`, `doppler-project`, scripts |
@@ -30,28 +30,32 @@ Call from any repo in the org:
 name: CI
 on:
   pull_request:
-    branches: [main]
+
+permissions:
+  contents: read
+  packages: read
+  pull-requests: read  # the path check and the release checks read the PR
 
 jobs:
-  # Skip full CI for release PRs — just validate the PR itself
-  release-check:
-    if: >-
-      contains(fromJSON('["unstable-studios-release[bot]","release-please[bot]"]'), github.event.pull_request.user.login)
-      && startsWith(github.event.pull_request.head.ref, 'release-please')
-      && github.event.pull_request.head.repo.full_name == github.repository
-    uses: unstable-studios/.github/.github/workflows/release-pr-check.yml@main
-
-  # Full CI for everything else
   ci:
-    if: >-
-      !(contains(fromJSON('["unstable-studios-release[bot]","release-please[bot]"]'), github.event.pull_request.user.login)
-      && startsWith(github.event.pull_request.head.ref, 'release-please')
-      && github.event.pull_request.head.repo.full_name == github.repository)
     uses: unstable-studios/.github/.github/workflows/ci.yml@main
     secrets: inherit
 ```
 
-A PR counts as a release PR only when all three hold: the release app (or `release-please[bot]`) opened it, its head branch starts with `release-please`, and the branch is in this repository, not a fork. Never decide on the branch name alone: anyone who can open a PR can name a branch `release-please-x`, and a skipped required check counts as passing. Use `github.event.pull_request.user.login`, not `github.actor`, which is whoever triggered the run (a re-run, for one). `release-pr-check.yml` checks the same condition itself and fails, rather than skips, when called for any other PR, so a caller with a weaker condition gets a red check instead of a silent pass. A repo whose release PRs come from another app passes its login, and uses it in its own conditions too:
+Require the check `ci / CI` in the repo's ruleset. It is the only job a pull request starts, and it always reports:
+
+- A docs-only pull request (Markdown, `docs/`, licenses and editor files) ends after the path check, with success (`skip-on-docs-only`).
+- A release PR gets the release checks instead of the full CI, since its commits already passed: the manifest exists, the title matches, `CHANGELOG.md` changed. A PR counts as a release PR only when all three hold: the release app (`release-app-login`, or `release-please[bot]`) opened it, its head branch starts with `release-please`, and the branch is in this repository, not a fork. Never decide on the branch name alone: anyone who can open a PR can name a branch `release-please-x`. A repo whose release PRs come from another app passes its login:
+
+```yaml
+    uses: unstable-studios/.github/.github/workflows/ci.yml@main
+    with:
+      release-app-login: dragonfoot-studios-release[bot]
+```
+
+Don't put an `if:` on the calling job, or a gate job after it: a skipped job leaves a required check pending, and a gate is one more runner and one more billed minute. CI runs on pull requests only; `main` runs release and deploy (decision 0007 in `unstable-studios/echo-core`). A repo that adds its own jobs (browser tests, a Terraform plan) adds a gate over them; see Browser Tests.
+
+`release-pr-check.yml` is the same release checks as a workflow of its own, for a repo whose tests aren't `ci.yml` (`ci-apple.yml`). It checks the release-PR condition itself and fails, rather than skips, when called for any other PR, so a caller with a weaker condition gets a red check instead of a silent pass. Use `github.event.pull_request.user.login`, not `github.actor`, which is whoever triggered the run (a re-run, for one):
 
 ```yaml
     uses: unstable-studios/.github/.github/workflows/release-pr-check.yml@main
@@ -59,16 +63,15 @@ A PR counts as a release PR only when all three hold: the release app (or `relea
       release-app-login: dragonfoot-studios-release[bot]
 ```
 
-`release-pr-check.yml` passes a title that is `chore(release): …`, or `chore: release …` with any scope or none. That covers release-please's default (`chore(main): release 1.12.0`) and the patterns the org's repos set: `chore: release ${version}`, `chore(release): ${version}` and `chore(${component}): release ${version}`.
+Both pass a title that is `chore(release): …`, or `chore: release …` with any scope or none. That covers release-please's default (`chore(main): release 1.12.0`) and the patterns the org's repos set: `chore: release ${version}`, `chore(release): ${version}` and `chore(${component}): release ${version}`.
 
-### With Doppler + Matrix
+### With Doppler
 
 ```yaml
 jobs:
   ci:
     uses: unstable-studios/.github/.github/workflows/ci.yml@main
     with:
-      enable-matrix: true
       doppler-project: my-app
       doppler-config: ci
     secrets: inherit
@@ -551,8 +554,9 @@ jobs:
 - **Package manager**: pnpm everywhere
 - **Runner**: All workflows respect `vars.RUNS_ON`, defaulting to `ubuntu-latest`, except the `check-runner` job of `publish-testflight.yml`, which always runs on `ubuntu-latest` so publishing doesn't depend on the Linux pool. It's set at the org level for private repos (`unstable-studios/echo-core`, decision 0007). `ci-apple.yml` needs a Mac and uses `vars.RUNS_ON_MACOS` the same way. `publish-testflight.yml` uses `vars.RUNS_ON_MACOS_PUBLISH`, a runner only publish jobs use, and takes a `runs-on` input to override it. `e2e.yml`'s test job takes `vars.E2E_RUNS_ON` first, so a repo can send its browser tests to a pool that caps how many run at once (`echo-turbine-e2e`, at most 2, in `unstable-studios/echo-core`'s runners/README.md); size Playwright's `workers` to that pool's pods (4 CPUs), not the host.
 - **Caching**: the pnpm store and Terraform plugin caches use GitHub's cache on GitHub-hosted runners only (`if: runner.environment == 'github-hosted'`). On self-hosted runners (echo-turbine) uploading to GitHub's cache took minutes per job; there, pnpm 11+ share a store on the host, and pnpm 10 keeps its store in the job's pod and downloads its packages every job (unstable-studios/echo-core#449). Follow the same rule for new `actions/cache` steps and `setup-*` `cache:` inputs.
-- **Concurrency**: the shared CI workflows (`ci.yml`, `e2e.yml`, `ci-apple.yml`) have no concurrency group, and no job in a workflow that feeds a required check (`ci-gate`) has one: a job-level group cancels a job inside a run whose gate then fails (#100). A caller may cancel superseded runs with one workflow-level group keyed on the PR number that cancels only on `synchronize` (see Browser Tests): a push of a new commit cancels the whole older run, whose failed gate is on an older commit, and the head commit's run completes. Other events (opened, reopened, ready_for_review, and the doubled events of `gh stack submit`) can carry the head commit of the run in progress; cancelling that run leaves a failed gate on the head commit that blocks the merge (#100), so they wait, and a waiting run that a newer one replaces never started and has no gate. The shared deploy, release and TestFlight workflows never cancel a running deploy; a newer one replaces one still waiting. `preview-cloudflare.yml` cancels a superseded preview, since only the latest one matters. A repo's own deploy workflow sets its own rule.
-- **Release PRs**: Use `release-pr-check.yml` instead of full CI — the code has already passed CI on the constituent commits. Identify a release PR by its author, branch prefix and source repository together (see Usage), never by branch name alone.
+- **Concurrency**: the shared CI workflows (`ci.yml`, `e2e.yml`, `ci-apple.yml`) have no concurrency group, and no job in a workflow that feeds a required check (`ci / CI`, or a caller's gate) has one: a job-level group cancels a job inside a run whose gate then fails (#100). A caller may cancel superseded runs with one workflow-level group keyed on the PR number that cancels only on `synchronize` (see Browser Tests): a push of a new commit cancels the whole older run, whose failed gate is on an older commit, and the head commit's run completes. Other events (opened, reopened, ready_for_review, and the doubled events of `gh stack submit`) can carry the head commit of the run in progress; cancelling that run leaves a failed gate on the head commit that blocks the merge (#100), so they wait, and a waiting run that a newer one replaces never started and has no gate. The shared deploy, release and TestFlight workflows never cancel a running deploy; a newer one replaces one still waiting. `preview-cloudflare.yml` cancels a superseded preview, since only the latest one matters. A repo's own deploy workflow sets its own rule.
+- **Release PRs**: `ci.yml` gives a release PR the release checks instead of the full CI, since its commits already passed; `release-pr-check.yml` does the same for callers of other test workflows. Identify a release PR by its author, branch prefix and source repository together (see Usage), never by branch name alone.
+- **Timeouts**: every job in the shared workflows sets `timeout-minutes`, since the default is six hours and a hung job holds a runner that long. `ci.yml`, `e2e.yml`, `ci-apple.yml` and `publish-testflight.yml` take a `timeout-minutes` input.
 - **Secrets**: Use `secrets: inherit` to pass all secrets from the caller. Doppler integration is opt-in via `doppler-project` input.
 - **Conventional commits**: Enforced via `commitlint.yml`. Repos should have `@commitlint/config-conventional` as a dev dependency.
 - **Database migrations**: Use [Drizzle ORM](https://orm.drizzle.team/) with `drizzle-kit` for D1 schema management. Define schema in TypeScript, generate migrations with `drizzle-kit generate`, and run them in CI via the `migration-command` input on `deploy-cloudflare.yml`. This replaces hand-written SQL migrations and `wrangler d1 migrations apply`.
