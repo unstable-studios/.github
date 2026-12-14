@@ -52,6 +52,7 @@ on:
 jobs:
   upload:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 20
     outputs:
       file_ids: ${{ steps.publish.outputs.file_ids }}
     steps:

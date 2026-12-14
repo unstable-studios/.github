@@ -35,6 +35,7 @@ on:
 jobs:
   publish:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write

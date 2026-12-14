@@ -31,6 +31,7 @@ on:
 jobs:
   stale:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 10
     permissions:
       issues: write
       pull-requests: write
