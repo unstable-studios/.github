@@ -9,7 +9,6 @@ Org-level reusable GitHub Actions workflows for Unstable Studios.
 | [`ci.yml`](.github/workflows/ci.yml) | Lint, typecheck, build, test in one job; release PRs get the release checks, docs-only PRs end early | `node-version`, `doppler-project`, scripts, `release-app-login`, `timeout-minutes` |
 | [`decide.yml`](.github/workflows/decide.yml) | One decision job per run: whether the browser tests run (the top PR of a stack or a lone PR, once it's ready) and which of the caller's path filters match | `only-stack-top`, `skip-on-docs-only`, `filters` |
 | [`playwright.yml`](.github/workflows/playwright.yml) | Playwright tests as their own job, where `decide.yml` says they run | `playwright-script`, `playwright-install-args`, `report-path`, `doppler-project` |
-| [`e2e.yml`](.github/workflows/e2e.yml) | Replaced by `decide.yml` and `playwright.yml`; removed once its two callers have moved | |
 | [`e2e-stack-retrigger.yml`](.github/workflows/e2e-stack-retrigger.yml) | Run the tests on the PR below when the one above closes or moves | `ci-workflow`, `decide-job` |
 | [`ci-apple.yml`](.github/workflows/ci-apple.yml) | Run an Apple app's test script on a Mac with Xcode | `script`, `matrix`, `pull-request-matrix` |
 | [`release-please.yml`](.github/workflows/release-please.yml) | Automated versioning and changelogs | `config-file`, `manifest-file`, `mark-latest`, `environment` |
