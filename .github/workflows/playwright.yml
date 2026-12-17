@@ -1,0 +1,132 @@
+name: Playwright
+
+# Browser (Playwright) tests as their own job, apart from ci.yml's lint,
+# typecheck, build and unit tests. This workflow only runs them: whether they
+# run on a pull request is decide.yml's call (a ready PR that is the top of
+# its stack or alone), and the caller puts `needs: decide` and
+# `if: needs.decide.outputs.e2e == 'true'` on the job that calls this
+# workflow, so a PR that skips them starts no runner here. The caller's gate
+# then accepts a skipped result only when the decision said to skip (README,
+# Browser Tests).
+#
+# The caller must grant `packages: read` (the job asks for it); a called
+# workflow can't raise permissions, so without it the run fails at startup.
+
+on:
+  workflow_call:
+    inputs:
+      timeout-minutes:
+        description: "Timeout for the tests job"
+        type: number
+        default: 60
+      node-version:
+        description: "Node.js version"
+        type: string
+        default: "22"
+      pnpm-version:
+        description: "pnpm version (empty to use packageManager from package.json)"
+        type: string
+        default: "10"
+      working-directory:
+        description: "Working directory for all steps"
+        type: string
+        default: "."
+      playwright-script:
+        description: "Playwright test command"
+        type: string
+        default: "pnpm e2e"
+      playwright-install-args:
+        description: "Arguments to `playwright install` (browsers and --with-deps)"
+        type: string
+        default: "--with-deps"
+      doppler-project:
+        description: "Doppler project name for env injection (empty to skip)"
+        type: string
+        default: ""
+      doppler-config:
+        description: "Doppler config environment (e.g. ci, staging)"
+        type: string
+        default: "ci"
+      registry-url:
+        description: "npm registry URL for authentication (e.g. https://npm.pkg.github.com for GitHub Packages)"
+        type: string
+        default: ""
+      report-path:
+        description: "Paths from the repository root, one per line (playwright-report/ and test-results/, say), uploaded as the `playwright-report` artifact (kept 14 days) when the job fails. Empty to upload nothing"
+        type: string
+        default: ""
+    secrets:
+      DOPPLER_TOKEN:
+        required: false
+
+# No concurrency group here: the caller sets one at workflow level, keyed on
+# the PR (see README).
+
+jobs:
+  e2e:
+    # E2E_RUNS_ON: a pool that caps how many e2e jobs run at once (echo-turbine-e2e in
+    # unstable-studios/echo-core), since each runs a pool of browsers. Else the CI pool.
+    runs-on: ${{ vars.E2E_RUNS_ON || vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    permissions:
+      contents: read
+      packages: read
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: unstable-studios/.github/.github/actions/setup-pnpm@main
+        with:
+          node-version: ${{ inputs.node-version }}
+          pnpm-version: ${{ inputs.pnpm-version }}
+          registry-url: ${{ inputs.registry-url || '' }}
+          working-directory: ${{ inputs.working-directory }}
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      # GitHub's cache only on GitHub-hosted runners; uploading from the
+      # self-hosted runners takes minutes.
+      - name: Cache Playwright browsers
+        if: runner.environment == 'github-hosted'
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles(format('{0}/pnpm-lock.yaml', inputs.working-directory)) }}
+          restore-keys: playwright-${{ runner.os }}-
+
+      - name: Install Playwright browsers
+        run: |
+          # unquoted on purpose: the input is a list of arguments
+          # shellcheck disable=SC2086
+          pnpm exec playwright install $PLAYWRIGHT_INSTALL_ARGS
+        env:
+          PLAYWRIGHT_INSTALL_ARGS: ${{ inputs.playwright-install-args }}
+
+      - name: Setup Doppler
+        if: inputs.doppler-project != ''
+        uses: dopplerhq/cli-action@v4
+
+      - name: E2E tests
+        run: ${{ inputs.doppler-project != '' && format('doppler run -p {0} -c {1} -- ', inputs.doppler-project, inputs.doppler-config) || '' }}${{ inputs.playwright-script }}
+        env:
+          CI: "true"
+          DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+
+      # Traces, screenshots and the HTML report of a failed run. `uses` steps
+      # don't take the job's working directory, so the paths are from the
+      # repository root.
+      - name: Upload Playwright report
+        if: failure() && inputs.report-path != ''
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: ${{ inputs.report-path }}
+          retention-days: 14
+          if-no-files-found: ignore
+          # a re-run of the job replaces the artifact of the attempt before
+          overwrite: true

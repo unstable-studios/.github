@@ -7,7 +7,9 @@ Org-level reusable GitHub Actions workflows for Unstable Studios.
 | Workflow | Purpose | Key Inputs |
 |----------|---------|------------|
 | [`ci.yml`](.github/workflows/ci.yml) | Lint, typecheck, build, test in one job; release PRs get the release checks, docs-only PRs end early | `node-version`, `doppler-project`, scripts, `release-app-login`, `timeout-minutes` |
-| [`e2e.yml`](.github/workflows/e2e.yml) | Playwright tests as their own job, on the top PR of a stack or a lone PR, once it's ready | `playwright-script`, `playwright-install-args`, `only-stack-top`, `doppler-project` |
+| [`decide.yml`](.github/workflows/decide.yml) | One decision job per run: whether the browser tests run (the top PR of a stack or a lone PR, once it's ready) and which of the caller's path filters match | `only-stack-top`, `skip-on-docs-only`, `filters` |
+| [`playwright.yml`](.github/workflows/playwright.yml) | Playwright tests as their own job, where `decide.yml` says they run | `playwright-script`, `playwright-install-args`, `report-path`, `doppler-project` |
+| [`e2e.yml`](.github/workflows/e2e.yml) | Replaced by `decide.yml` and `playwright.yml`; removed once its two callers have moved | |
 | [`e2e-stack-retrigger.yml`](.github/workflows/e2e-stack-retrigger.yml) | Run the tests on the PR below when the one above closes or moves | `ci-workflow`, `decide-job` |
 | [`ci-apple.yml`](.github/workflows/ci-apple.yml) | Run an Apple app's test script on a Mac with Xcode | `script`, `matrix`, `pull-request-matrix` |
 | [`release-please.yml`](.github/workflows/release-please.yml) | Automated versioning and changelogs | `config-file`, `manifest-file`, `mark-latest`, `environment` |
@@ -366,7 +368,9 @@ Outputs `download-url`, `artifact-id`, and `link-id` for downstream jobs. Set `R
 
 ### Browser Tests (E2E) Where They Count
 
-`e2e.yml` runs Playwright as its own job, apart from `ci.yml`'s lint, typecheck, build and unit tests, which run on every push. On a pull request its `decide` job runs the tests only for a PR that is ready (not a draft) and the top of its stack, or alone. A PR is lower in a stack when another open, ready PR from a branch in this repo has its head branch as its base and contains its head commit. Fork PRs don't count, since anyone can open one on any branch, and a fork PR always runs the tests itself; a draft above doesn't count, since it skips them too; nor does a PR above that doesn't have this PR's latest push yet. `gh stack merge` needs a green gate on every PR of the stack, and the top PR's run tests the code of all of them. Marking a draft ready (`ready_for_review`) starts the tests. Pushes and manual runs always run them.
+`playwright.yml` runs Playwright as its own job, apart from `ci.yml`'s lint, typecheck, build and unit tests, which run on every push. On a pull request `decide.yml` says whether they run: only for a PR that is ready (not a draft) and the top of its stack, or alone. A PR is lower in a stack when another open, ready PR from a branch in this repo has its head branch as its base and contains its head commit. Fork PRs don't count, since anyone can open one on any branch, and a fork PR always runs the tests itself; a draft above doesn't count, since it skips them too; nor does a PR above that doesn't have this PR's latest push yet. `gh stack merge` needs a green gate on every PR of the stack, and the top PR's run tests the code of all of them. Marking a draft ready (`ready_for_review`) starts the tests. Pushes and manual runs always run them.
+
+A push starts at most four runners, two hops deep: `decide / decide` and `ci / CI` together, then `e2e / e2e` if the decision says so, then `ci-gate`. A draft or a lower PR starts three. A path-gated job that matches (the Terraform plan below) is one more. `decide.yml` is the one decision job of the run: a repo's own path-gated jobs (a Terraform plan) take their answer from it too (`filters`), instead of a `changes` job of their own.
 
 ```yaml
 # .github/workflows/ci.yml
@@ -389,33 +393,68 @@ concurrency:
   cancel-in-progress: ${{ github.event.action == 'synchronize' }}
 
 jobs:
+  decide:
+    uses: unstable-studios/.github/.github/workflows/decide.yml@main
+    with:
+      # optional: the repo's own path filters, read below from `changes`
+      filters: |
+        infra:
+          - 'infra/**'
+
   ci:
     uses: unstable-studios/.github/.github/workflows/ci.yml@main
     secrets: inherit
 
   e2e:
-    uses: unstable-studios/.github/.github/workflows/e2e.yml@main
+    needs: decide
+    if: needs.decide.outputs.e2e == 'true'
+    uses: unstable-studios/.github/.github/workflows/playwright.yml@main
     with:
       playwright-script: pnpm e2e
       playwright-install-args: chromium --with-deps
+      # optional: uploaded as the playwright-report artifact when the job fails
+      report-path: |
+        playwright-report/
+        test-results/
+    secrets: inherit
+
+  terraform-plan:
+    needs: decide
+    if: contains(fromJSON(needs.decide.outputs.changes || '[]'), 'infra')
+    uses: unstable-studios/.github/.github/workflows/deploy-terraform.yml@main
+    with:
+      plan-only: true
     secrets: inherit
 
   ci-gate:
     if: always()
-    needs: [ci, e2e]
+    needs: [decide, ci, e2e]
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+    timeout-minutes: 5
     steps:
-      - run: '[ "$CI" = success ] && [ "$E2E" = success ]'
+      # e2e may be skipped only when decide succeeded and said to skip it.
+      - run: |
+          if [ "$CI" = success ] && [ "$DECIDE" = success ]; then
+            if [ "$RUN_E2E" = true ] && [ "$E2E" = success ]; then exit 0; fi
+            if [ "$RUN_E2E" = false ] && [ "$E2E" = skipped ]; then exit 0; fi
+          fi
+          echo "::error::CI gate failed: ci=$CI decide=$DECIDE (e2e=$RUN_E2E) e2e=$E2E"
+          exit 1
         env:
           CI: ${{ needs.ci.result }}
+          DECIDE: ${{ needs.decide.result }}
+          RUN_E2E: ${{ needs.decide.outputs.e2e }}
           E2E: ${{ needs.e2e.result }}
 ```
 
-- The `e2e` job's result is `success` when the tests passed or `decide` skipped them; it fails when they failed or `decide` failed, and is `cancelled` when a newer push cancelled the run. Its output `ran` says which.
+- The gate keeps `if: always()`: a skipped required check counts as passed, so a gate that skipped on a cancelled run would turn that commit green. It fails when `ci`, `decide` or `e2e` failed or was cancelled, and it accepts a skipped `e2e` only when `decide` succeeded with `e2e` `'false'`. With `'true'`, anything but `success` fails it, including a run cancelled before the tests started; with no output (`decide` failed or was cancelled), it fails.
+- `ci` doesn't need `decide`: they start together, and a re-run of `decide` leaves `ci`'s result alone.
 - A docs-only PR into the default branch skips the tests (`skip-on-docs-only`). A PR into another branch doesn't: a stack's top PR is diffed against the PR below, and skipping it would leave the whole stack untested. `only-stack-top: false` runs them on every PR.
 - A lower PR's green gate means the tests are left to the top PR, not that they passed on it. Merge a stack from its top (`gh stack merge`); merging a lower PR on its own merges code the tests haven't run on.
 - `decide` reads the PR's draft state from the API, not from the event, so a re-run sees the PR as it is now.
-- A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes, moves to another base or goes back to draft, the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: it waits for that PR's latest run in this repo (up to an hour), and unless the tests already passed there or a newer run exists, re-runs its `decide` job; GitHub re-runs the jobs that depend on it (the tests and the gate). A re-run tests the merge commit the run started with. Runs older than 30 days can't be re-run: push to the PR instead.
+- `changes` is a JSON array of the names of the caller's `filters` that match (`[]` with none); a file matches a filter when it matches any of its patterns. Read it with `|| '[]'`: the output is empty when `decide` was skipped or failed, and `fromJSON('')` is an error in a condition that is evaluated then (one with `always()`).
+- `report-path` uploads those paths (from the repository root, one per line) as the `playwright-report` artifact, kept 14 days, when the test job fails. Empty by default.
+- A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes, moves to another base or goes back to draft, the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: it waits for that PR's latest run in this repo (up to an hour), and unless the tests already passed there or a newer run exists, re-runs its `decide` job; GitHub re-runs the jobs that depend on it (the tests, the gate and any job gated on `changes`). A re-run tests the merge commit the run started with. Runs older than 30 days can't be re-run: push to the PR instead.
 
 ```yaml
 # .github/workflows/e2e-stack-retrigger.yml
@@ -433,7 +472,7 @@ jobs:
     uses: unstable-studios/.github/.github/workflows/e2e-stack-retrigger.yml@main
     with:
       ci-workflow: ci.yml
-      decide-job: e2e / decide
+      decide-job: decide / decide
       e2e-job: e2e / e2e
 ```
 
@@ -552,11 +591,11 @@ jobs:
 ## Conventions
 
 - **Package manager**: pnpm everywhere
-- **Runner**: All workflows respect `vars.RUNS_ON`, defaulting to `ubuntu-latest`, except the `check-runner` job of `publish-testflight.yml`, which always runs on `ubuntu-latest` so publishing doesn't depend on the Linux pool. It's set at the org level for private repos (`unstable-studios/echo-core`, decision 0007). `ci-apple.yml` needs a Mac and uses `vars.RUNS_ON_MACOS` the same way. `publish-testflight.yml` uses `vars.RUNS_ON_MACOS_PUBLISH`, a runner only publish jobs use, and takes a `runs-on` input to override it. `e2e.yml`'s test job takes `vars.E2E_RUNS_ON` first, so a repo can send its browser tests to a pool that caps how many run at once (`echo-turbine-e2e`, at most 2, in `unstable-studios/echo-core`'s runners/README.md); size Playwright's `workers` to that pool's pods (4 CPUs), not the host.
+- **Runner**: All workflows respect `vars.RUNS_ON`, defaulting to `ubuntu-latest`, except the `check-runner` job of `publish-testflight.yml`, which always runs on `ubuntu-latest` so publishing doesn't depend on the Linux pool. It's set at the org level for private repos (`unstable-studios/echo-core`, decision 0007). `ci-apple.yml` needs a Mac and uses `vars.RUNS_ON_MACOS` the same way. `publish-testflight.yml` uses `vars.RUNS_ON_MACOS_PUBLISH`, a runner only publish jobs use, and takes a `runs-on` input to override it. `playwright.yml`'s test job takes `vars.E2E_RUNS_ON` first, so a repo can send its browser tests to a pool that caps how many run at once (`echo-turbine-e2e`, at most 2, in `unstable-studios/echo-core`'s runners/README.md); size Playwright's `workers` to that pool's pods (4 CPUs), not the host.
 - **Caching**: the pnpm store and Terraform plugin caches use GitHub's cache on GitHub-hosted runners only (`if: runner.environment == 'github-hosted'`). On self-hosted runners (echo-turbine) uploading to GitHub's cache took minutes per job; there, pnpm 11+ share a store on the host, and pnpm 10 keeps its store in the job's pod and downloads its packages every job (unstable-studios/echo-core#449). Follow the same rule for new `actions/cache` steps and `setup-*` `cache:` inputs.
-- **Concurrency**: the shared CI workflows (`ci.yml`, `e2e.yml`, `ci-apple.yml`) have no concurrency group, and no job in a workflow that feeds a required check (`ci / CI`, or a caller's gate) has one: a job-level group cancels a job inside a run whose gate then fails (#100). A caller may cancel superseded runs with one workflow-level group keyed on the PR number that cancels only on `synchronize` (see Browser Tests): a push of a new commit cancels the whole older run, whose failed gate is on an older commit, and the head commit's run completes. Other events (opened, reopened, ready_for_review, and the doubled events of `gh stack submit`) can carry the head commit of the run in progress; cancelling that run leaves a failed gate on the head commit that blocks the merge (#100), so they wait, and a waiting run that a newer one replaces never started and has no gate. The shared deploy, release and TestFlight workflows never cancel a running deploy; a newer one replaces one still waiting. `preview-cloudflare.yml` cancels a superseded preview, since only the latest one matters. A repo's own deploy workflow sets its own rule.
+- **Concurrency**: the shared CI workflows (`ci.yml`, `decide.yml`, `playwright.yml`, `ci-apple.yml`) have no concurrency group, and no job in a workflow that feeds a required check (`ci / CI`, or a caller's gate) has one: a job-level group cancels a job inside a run whose gate then fails (#100). A caller may cancel superseded runs with one workflow-level group keyed on the PR number that cancels only on `synchronize` (see Browser Tests): a push of a new commit cancels the whole older run, whose failed gate is on an older commit, and the head commit's run completes. Other events (opened, reopened, ready_for_review, and the doubled events of `gh stack submit`) can carry the head commit of the run in progress; cancelling that run leaves a failed gate on the head commit that blocks the merge (#100), so they wait, and a waiting run that a newer one replaces never started and has no gate. The shared deploy, release and TestFlight workflows never cancel a running deploy; a newer one replaces one still waiting. `preview-cloudflare.yml` cancels a superseded preview, since only the latest one matters. A repo's own deploy workflow sets its own rule.
 - **Release PRs**: `ci.yml` gives a release PR the release checks instead of the full CI, since its commits already passed; `release-pr-check.yml` does the same for callers of other test workflows. Identify a release PR by its author, branch prefix and source repository together (see Usage), never by branch name alone.
-- **Timeouts**: every job in the shared workflows sets `timeout-minutes`, since the default is six hours and a hung job holds a runner that long. `ci.yml`, `e2e.yml`, `ci-apple.yml`, `publish-testflight.yml`, `deploy-cloudflare.yml` and `deploy-terraform.yml` take a `timeout-minutes` input. A timeout mid-deploy leaves the deploy half done, so a slow deploy raises it rather than hits it.
+- **Timeouts**: every job in the shared workflows sets `timeout-minutes`, since the default is six hours and a hung job holds a runner that long. `ci.yml`, `playwright.yml`, `ci-apple.yml`, `publish-testflight.yml`, `deploy-cloudflare.yml` and `deploy-terraform.yml` take a `timeout-minutes` input. A timeout mid-deploy leaves the deploy half done, so a slow deploy raises it rather than hits it.
 - **Secrets**: Use `secrets: inherit` to pass all secrets from the caller. Doppler integration is opt-in via `doppler-project` input.
 - **Conventional commits**: Enforced via `commitlint.yml`. Repos should have `@commitlint/config-conventional` as a dev dependency.
 - **Database migrations**: Use [Drizzle ORM](https://orm.drizzle.team/) with `drizzle-kit` for D1 schema management. Define schema in TypeScript, generate migrations with `drizzle-kit generate`, and run them in CI via the `migration-command` input on `deploy-cloudflare.yml`. This replaces hand-written SQL migrations and `wrangler d1 migrations apply`.

@@ -36,11 +36,11 @@ on:
         type: string
         default: ""
       install-playwright:
-        description: "Install Playwright browsers for E2E tests in this job (e2e.yml runs them as their own job)"
+        description: "Install Playwright browsers for E2E tests in this job (playwright.yml runs them as their own job)"
         type: boolean
         default: false
       playwright-script:
-        description: "Playwright E2E test command, run in this job (empty to skip; e2e.yml runs them as their own job)"
+        description: "Playwright E2E test command, run in this job (empty to skip; playwright.yml runs them as their own job)"
         type: string
         default: ""
       doppler-project:

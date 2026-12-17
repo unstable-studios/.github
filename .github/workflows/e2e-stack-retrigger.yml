@@ -2,11 +2,11 @@ name: E2E stack retrigger
 
 # When a PR closes unmerged, moves to another base or goes back to draft, the
 # PR it was stacked on can become the top of its stack. That PR's last run skipped the browser
-# tests (e2e.yml's decision: lower in a stack), and nothing else starts a new
+# tests (decide.yml's decision: lower in a stack), and nothing else starts a new
 # one, so this re-runs that run's `decide` job. GitHub re-runs the jobs that
-# depend on it (the tests and the caller's gate), and keeps the other jobs'
-# results. A merged PR is left alone: merging into the PR below pushes to its
-# branch, which runs CI there.
+# depend on it (the tests, the caller's gate and any job gated on the caller's
+# path filters), and keeps the other jobs' results (`ci`). A merged PR is left
+# alone: merging into the PR below pushes to its branch, which runs CI there.
 #
 # Call it from a workflow on `pull_request: types: [closed, edited,
 # converted_to_draft]` with `permissions: actions: write, pull-requests:
@@ -17,13 +17,13 @@ on:
   workflow_call:
     inputs:
       ci-workflow:
-        description: "File name of the caller's CI workflow that calls e2e.yml"
+        description: "File name of the caller's CI workflow that calls decide.yml and playwright.yml"
         type: string
         default: "ci.yml"
       decide-job:
         description: "Name of the decide job in that workflow's runs (`<caller job> / decide`)"
         type: string
-        default: "e2e / decide"
+        default: "decide / decide"
       e2e-job:
         description: "Name of the test job in that workflow's runs (`<caller job> / e2e`)"
         type: string
@@ -72,7 +72,7 @@ jobs:
             echo "#$number is a draft; marking it ready runs its tests"
             exit 0
           fi
-          # Whether it's now the top is decide's call (e2e.yml): re-running it
+          # Whether it's now the top is decide's call (decide.yml): re-running it
           # where something still covers it only skips the tests again.
           # The newest run of the CI workflow for that PR's branch and commit
           # in this repo: a fork PR with the same commit has its own runs.
