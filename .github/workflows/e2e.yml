@@ -1,5 +1,10 @@
 name: E2E
 
+# Replaced by decide.yml (the decision) and playwright.yml (the tests), which
+# start one runner fewer per run and none here for a PR that skips the tests
+# (unstable-studios/echo-core#699). No new callers; this file goes once
+# spoolbook and vtdb-editor have moved.
+#
 # Browser (Playwright) tests as their own job, apart from ci.yml's lint,
 # typecheck, build and unit tests. On a pull request the `decide` job runs
 # them only where they count: a ready (not draft) PR that is the top of a
