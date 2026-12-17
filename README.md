@@ -370,7 +370,7 @@ Outputs `download-url`, `artifact-id`, and `link-id` for downstream jobs. Set `R
 
 `playwright.yml` runs Playwright as its own job, apart from `ci.yml`'s lint, typecheck, build and unit tests, which run on every push. On a pull request `decide.yml` says whether they run: only for a PR that is ready (not a draft) and the top of its stack, or alone. A PR is lower in a stack when another open, ready PR from a branch in this repo has its head branch as its base and contains its head commit. Fork PRs don't count, since anyone can open one on any branch, and a fork PR always runs the tests itself; a draft above doesn't count, since it skips them too; nor does a PR above that doesn't have this PR's latest push yet. `gh stack merge` needs a green gate on every PR of the stack, and the top PR's run tests the code of all of them. Marking a draft ready (`ready_for_review`) starts the tests. Pushes and manual runs always run them.
 
-A push starts at most four runners, two hops deep: `decide / decide` and `ci / CI` together, then `e2e / e2e` if the decision says so, then `ci-gate`. A draft or a lower PR starts three. `decide.yml` is the one decision job of the run: a repo's own path-gated jobs (a Terraform plan) take their answer from it too (`filters`), instead of a `changes` job of their own.
+A push starts at most four runners, two hops deep: `decide / decide` and `ci / CI` together, then `e2e / e2e` if the decision says so, then `ci-gate`. A draft or a lower PR starts three. A path-gated job that matches (the Terraform plan below) is one more. `decide.yml` is the one decision job of the run: a repo's own path-gated jobs (a Terraform plan) take their answer from it too (`filters`), instead of a `changes` job of their own.
 
 ```yaml
 # .github/workflows/ci.yml
@@ -420,7 +420,7 @@ jobs:
 
   terraform-plan:
     needs: decide
-    if: contains(fromJSON(needs.decide.outputs.changes), 'infra')
+    if: contains(fromJSON(needs.decide.outputs.changes || '[]'), 'infra')
     uses: unstable-studios/.github/.github/workflows/deploy-terraform.yml@main
     with:
       plan-only: true
@@ -452,7 +452,7 @@ jobs:
 - A docs-only PR into the default branch skips the tests (`skip-on-docs-only`). A PR into another branch doesn't: a stack's top PR is diffed against the PR below, and skipping it would leave the whole stack untested. `only-stack-top: false` runs them on every PR.
 - A lower PR's green gate means the tests are left to the top PR, not that they passed on it. Merge a stack from its top (`gh stack merge`); merging a lower PR on its own merges code the tests haven't run on.
 - `decide` reads the PR's draft state from the API, not from the event, so a re-run sees the PR as it is now.
-- `changes` is a JSON array of the names of the caller's `filters` that match (`[]` with none); a file matches a filter when it matches any of its patterns.
+- `changes` is a JSON array of the names of the caller's `filters` that match (`[]` with none); a file matches a filter when it matches any of its patterns. Read it with `|| '[]'`: the output is empty when `decide` was skipped or failed, and `fromJSON('')` is an error in a condition that is evaluated then (one with `always()`).
 - `report-path` uploads those paths (from the repository root, one per line) as the `playwright-report` artifact, kept 14 days, when the test job fails. Empty by default.
 - A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes, moves to another base or goes back to draft, the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: it waits for that PR's latest run in this repo (up to an hour), and unless the tests already passed there or a newer run exists, re-runs its `decide` job; GitHub re-runs the jobs that depend on it (the tests, the gate and any job gated on `changes`). A re-run tests the merge commit the run started with. Runs older than 30 days can't be re-run: push to the PR instead.
 

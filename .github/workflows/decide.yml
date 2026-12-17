@@ -50,7 +50,7 @@ on:
         description: "'true' when the browser tests should run, 'false' when the decision skips them"
         value: ${{ jobs.decide.outputs.e2e }}
       changes:
-        description: "JSON array of the names of the caller's `filters` that match a changed file ('[]' when none do or none were given); test one with contains(fromJSON(needs.<job>.outputs.changes), '<name>')"
+        description: "JSON array of the names of the caller's `filters` that match a changed file ('[]' when none do or none were given); test one with contains(fromJSON(needs.<job>.outputs.changes || '[]'), '<name>')"
         value: ${{ jobs.decide.outputs.changes }}
 
 # No concurrency group here: the caller sets one at workflow level, keyed on
