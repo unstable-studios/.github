@@ -79,7 +79,7 @@ jobs:
     outputs:
       preview-url: ${{ steps.upload.outputs.deployment-url }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Shared setup: setup-node -> packageManager-aware pnpm version
       # resolution -> pnpm/action-setup -> store cache -> GitHub Packages
@@ -101,7 +101,7 @@ jobs:
 
       - name: Setup Doppler
         if: inputs.doppler-project != ''
-        uses: dopplerhq/cli-action@v4
+        uses: dopplerhq/cli-action@4819d808ab99e5cde19a0637a16536a4038fad73 # v4.0.1
 
       - name: Build
         if: inputs.build-script != ''
@@ -119,7 +119,7 @@ jobs:
       # Uploads a version without deploying it, so nothing on the live routes
       # changes. The versioned URL is a *.workers.dev host.
       - id: upload
-        uses: cloudflare/wrangler-action@v4
+        uses: cloudflare/wrangler-action@953926a2e2182532811c01a25e53647d93bf07c0 # v4.1.3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -132,7 +132,7 @@ jobs:
           inputs.comment-on-pr
           && github.event_name == 'pull_request'
           && steps.upload.outputs.deployment-url != ''
-        uses: actions/github-script@v9
+        uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
         env:
           PREVIEW_URL: ${{ steps.upload.outputs.deployment-url }}
           COMMENT_MARKER: ${{ inputs.comment-marker }}

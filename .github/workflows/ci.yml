@@ -105,9 +105,9 @@ jobs:
         && startsWith(github.event.pull_request.head.ref, 'release-please')
         && github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dorny/paths-filter@v4
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: changes
         if: >-
           github.event_name == 'pull_request'
@@ -235,7 +235,7 @@ jobs:
 
       - name: Setup Doppler
         if: steps.mode.outputs.mode == 'full' && inputs.doppler-project != ''
-        uses: dopplerhq/cli-action@v4
+        uses: dopplerhq/cli-action@4819d808ab99e5cde19a0637a16536a4038fad73 # v4.0.1
 
       - name: Lint
         if: steps.mode.outputs.mode == 'full' && inputs.lint-script != ''
