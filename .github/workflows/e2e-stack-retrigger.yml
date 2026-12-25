@@ -1,17 +1,21 @@
 name: E2E stack retrigger
 
-# When a PR closes unmerged, moves to another base or goes back to draft, the
-# PR it was stacked on can become the top of its stack. That PR's last run skipped the browser
-# tests (decide.yml's decision: lower in a stack), and nothing else starts a new
-# one, so this re-runs that run's `decide` job. GitHub re-runs the jobs that
+# When a PR closes unmerged, moves to another base, goes back to draft or is
+# rewritten without the commits of the PR it was stacked on, that PR can become
+# the top of its stack. Its last run skipped the browser tests (decide.yml's
+# decision: lower in a stack), and nothing else starts a new one, so this
+# re-runs that run's `decide` job. GitHub re-runs the jobs that
 # depend on it (the tests, the caller's gate and any job gated on the caller's
 # path filters), and keeps the other jobs' results (`ci`). A merged PR is left
 # alone: merging into the PR below pushes to its branch, which runs CI there.
 #
 # Call it from a workflow on `pull_request: types: [closed, edited,
-# converted_to_draft]` with `permissions: actions: write, pull-requests:
-# read`; it acts only on a close without merge, a base change or a return to
-# draft.
+# converted_to_draft, synchronize]` with `permissions: actions: write,
+# pull-requests: read`; it acts only on a close without merge, a base change, a
+# return to draft, or a push to a ready PR that no longer contains the head
+# commit of the PR below. It needs no concurrency group: of two events at once
+# the second waits for the first one's re-run and looks again, while a group
+# could drop an event that no other one covers.
 
 on:
   workflow_call:
@@ -36,8 +40,12 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
       && ((github.event.action == 'closed' && !github.event.pull_request.merged)
       || github.event.action == 'converted_to_draft'
-      || (github.event.action == 'edited' && github.event.changes.base.ref.from != ''))
-    runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
+      || (github.event.action == 'edited' && github.event.changes.base.ref.from != '')
+      || (github.event.action == 'synchronize' && !github.event.pull_request.draft
+      && github.event.pull_request.base.ref != github.event.repository.default_branch))
+    # Not vars.RUNS_ON: this only waits and calls the API, and on the
+    # self-hosted pool it could hold the runner the run it waits for needs.
+    runs-on: ubuntu-latest
     # waits for the PR's run to finish before re-running part of it
     timeout-minutes: 60
     permissions:
@@ -47,6 +55,7 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          ACTION: ${{ github.event.action }}
           PR: ${{ github.event.pull_request.number }}
           # the branch this PR was stacked on: the old base after a base change
           BELOW_REF: ${{ github.event.changes.base.ref.from || github.event.pull_request.base.ref }}
@@ -55,12 +64,41 @@ jobs:
           E2E_JOB: ${{ inputs.e2e-job }}
         run: |
           set -euo pipefail
+          # Reads are tried four times, so one failed call doesn't end an hour's
+          # wait. Read into a variable before testing it: in `[ "$(...)" ]` a
+          # failure is an empty answer, not an error, and an error must fail this
+          # job, never pass for "nothing to do".
+          retry() {
+            local out try
+            for try in 1 2 3 4; do
+              if out=$("$@"); then
+                printf '%s\n' "$out"
+                return 0
+              fi
+              [ "$try" = 4 ] || sleep 15
+            done
+            return 1
+          }
           # The open PR whose head is that branch in this repo (not a fork's
           # same-named branch); the API filters by owner, then by repo here.
+          below_ref=$(jq -rn --arg r "$BELOW_REF" '$r | @uri')
           pr_below() {
-            gh api "repos/$REPO/pulls?state=open&per_page=100&head=${REPO%%/*}:$BELOW_REF" \
+            retry gh api "repos/$REPO/pulls?state=open&per_page=100&head=${REPO%%/*}:$below_ref" \
               | jq -c --arg repo "$REPO" '[.[] | select(.head.repo.full_name == $repo)][0] // empty'
           }
+          # Whether this PR still contains the head commit of the PR below, so its
+          # run still tests that code. Then one of its commits has that commit as
+          # a parent. Not the compare API: it needs `contents: read`, which
+          # callers don't grant. A wrong "no" (an API error, or past the 250
+          # commits listed) only costs a re-run of decide, which compares again.
+          contains_below() {
+            local parents
+            parents=$(retry gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" --jq '.[].parents[].sha')
+            grep -Fxq "$sha" <<<"$parents"
+          }
+          # One push of a whole stack is an event per PR: let the PR below show
+          # its new head first.
+          if [ "$ACTION" = "synchronize" ]; then sleep 20; fi
           below=$(pr_below)
           if [ -z "$below" ]; then
             echo "No open PR has $BELOW_REF as its head; nothing to do"
@@ -72,42 +110,95 @@ jobs:
             echo "#$number is a draft; marking it ready runs its tests"
             exit 0
           fi
+          if [ "$ACTION" = "synchronize" ] && contains_below; then
+            echo "#$PR still contains the head of #$number and tests its code"
+            exit 0
+          fi
           # Whether it's now the top is decide's call (decide.yml): re-running it
           # where something still covers it only skips the tests again.
           # The newest run of the CI workflow for that PR's branch and commit
           # in this repo: a fork PR with the same commit has its own runs.
           latest_run() {
-            gh api "repos/$REPO/actions/runs?head_sha=$sha&event=pull_request&per_page=100" \
+            retry gh api "repos/$REPO/actions/runs?head_sha=$sha&event=pull_request&per_page=100" \
               | jq -r --arg repo "$REPO" --arg branch "$BELOW_REF" --arg wf "/$CI_WORKFLOW" '
                   [.workflow_runs[]
                    | select(.head_repository.full_name == $repo and .head_branch == $branch and (.path | endswith($wf)))]
                   | sort_by(.created_at) | last | (.id // empty)'
           }
-          run=$(latest_run)
+          # GitHub's list can lag. No run at all is normal only for a commit GitHub
+          # started none on (a merge conflict when it was pushed, or [skip ci]). The
+          # list can't tell the two apart, and the first may hide a green gate.
+          for try in 1 2 3 4; do
+            run=$(latest_run)
+            if [ -n "$run" ]; then break; fi
+            [ "$try" = 4 ] || sleep 15
+          done
           if [ -z "$run" ]; then
-            echo "::warning::#$number has no $CI_WORKFLOW run on $sha to re-run; push to it to test it"
-            exit 0
-          fi
-          # A job can be re-run only once its run is done.
-          gh run watch "$run" --repo "$REPO" --interval 30 > /dev/null || true
-          if [ "$(gh run view "$run" --repo "$REPO" --json status -q .status)" != "completed" ]; then
-            echo "::warning::Run $run of #$number didn't finish; re-run its \"$DECIDE_JOB\" job by hand"
+            echo "::error::#$number needs a new run: GitHub lists no $CI_WORKFLOW run on $sha, so its tests may not have run. Resolve any merge conflict on #$number, then push a commit to it to start one."
             exit 1
           fi
-          # A push while waiting starts a newer run, which decides for itself.
-          if [ "$(pr_below | jq -r '.head.sha // empty')" != "$sha" ] || [ "$(latest_run)" != "$run" ]; then
-            echo "#$number has a newer run; it decides for itself"
-            exit 0
-          fi
-          jobs=$(gh run view "$run" --repo "$REPO" --json jobs)
-          if [ "$(jq -r --arg name "$E2E_JOB" '[.jobs[] | select(.name == $name)][0].conclusion // empty' <<<"$jobs")" = "success" ]; then
-            echo "Run $run of #$number already ran the tests"
-            exit 0
-          fi
-          job=$(jq -r --arg name "$DECIDE_JOB" '[.jobs[] | select(.name == $name)][0] | (.databaseId // empty)' <<<"$jobs")
-          if [ -z "$job" ]; then
-            echo "Run $run of #$number has no \"$DECIDE_JOB\" job (a release PR, or another caller job name)"
-            exit 0
-          fi
-          echo "#$PR left #$number as the top of its stack; re-running \"$DECIDE_JOB\" in run $run"
-          gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" > /dev/null
+          while true; do
+            jobs=$(retry gh run view "$run" --repo "$REPO" --json status,attempt,jobs)
+            # The tests job's result, or its status while it runs; nothing while it
+            # isn't listed. It counts only if it started after decide succeeded: a
+            # re-run could still list the attempt before it. (Job ids don't tell; the
+            # times of a job that wasn't re-run stay as they were.)
+            e2e=$(jq -r --arg decide "$DECIDE_JOB" --arg e2e "$E2E_JOB" '
+              [.jobs[] | select(.name == $decide)][0] as $d
+              | [.jobs[] | select(.name == $e2e)][0] as $t
+              | if $d.conclusion != "success" or $t == null or $t.startedAt < $d.completedAt then ""
+                elif ($t.conclusion // "") != "" then $t.conclusion
+                else $t.status end' <<<"$jobs")
+            # Once the tests are to run, that run's gate needs them to pass, so there
+            # is nothing to wait for. Failed tests count: the gate is red already.
+            case "$e2e" in
+              "" | skipped | cancelled) ;;
+              *)
+                echo "Run $run of #$number runs the tests itself ($e2e)"
+                exit 0
+                ;;
+            esac
+            # A job can be re-run only once its run is done.
+            if [ "$(jq -r .status <<<"$jobs")" != "completed" ]; then
+              sleep 30
+              continue
+            fi
+            # A push while waiting starts a newer run, which decides for itself. Run
+            # ids only go up; a list without this run is no sign of a newer one.
+            below=$(pr_below)
+            newest=$(latest_run)
+            if [ -z "$below" ]; then
+              echo "#$number isn't open any more; nothing to do"
+              exit 0
+            fi
+            if [ "$(jq -r .head.sha <<<"$below")" != "$sha" ] || [ "${newest:-0}" -gt "$run" ]; then
+              echo "#$number has a newer run; it decides for itself"
+              exit 0
+            fi
+            job=$(jq -r --arg name "$DECIDE_JOB" '[.jobs[] | select(.name == $name)][0] | (.databaseId // empty)' <<<"$jobs")
+            if [ -z "$job" ]; then
+              echo "Run $run of #$number has no \"$DECIDE_JOB\" job (a release PR, or another caller job name)"
+              exit 0
+            fi
+            echo "#$PR no longer covers #$number; re-running \"$DECIDE_JOB\" in run $run"
+            if refusal=$(gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" 2>&1 > /dev/null); then
+              exit 0
+            fi
+            # GitHub refuses a re-run while another one is in progress: from a
+            # second event here, or by hand (which may leave decide out). Wait for
+            # that one and look again; any other refusal is an error.
+            attempt=$(jq -r .attempt <<<"$jobs")
+            for try in 1 2 3 4 5 6; do
+              now=$(retry gh run view "$run" --repo "$REPO" --json attempt -q .attempt)
+              if [ "$now" -gt "$attempt" ]; then
+                echo "Another re-run of $run is in progress"
+                continue 2
+              fi
+              [ "$try" = 6 ] || sleep 5
+            done
+            # Every push here without the commits of the PR below re-runs its decide
+            # while its tests are skipped for another reason (docs only, another PR
+            # on it). That isn't detected here: it would take decide.yml's rules.
+            echo "::error::#$number needs a new run: its tests may not have run on $sha, and GitHub refused to re-run \"$DECIDE_JOB\" in run $run (attempt $attempt): ${refusal//$'\n'/ }. A run can be re-run 50 times, within 30 days. Push a commit to #$number to start a new one."
+            exit 1
+          done
