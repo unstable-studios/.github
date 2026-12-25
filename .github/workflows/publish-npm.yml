@@ -32,6 +32,15 @@ on:
         type: boolean
         default: false
 
+# One publish at a time per calling repo and package filter. `queue: max` keeps every
+# waiting run (by default a newer one replaces the one waiting, and that version would
+# never be published).
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency
+concurrency:
+  group: publish-npm-${{ inputs.package-filter }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   publish:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}

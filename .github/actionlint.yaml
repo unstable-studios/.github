@@ -1,7 +1,15 @@
 # actionlint (1.7.12, the latest) has stale metadata for
 # actions/create-github-app-token@v3: it doesn't know `client-id`, which
 # replaced the deprecated `app-id`. Drop these once actionlint catches up.
+# It also predates `concurrency.queue`
+# (https://github.com/rhysd/actionlint/issues/657).
 paths:
+  .github/workflows/publish-npm.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
+  .github/workflows/publish-relay.yml:
+    ignore:
+      - 'unexpected key "queue" for "concurrency" section'
   .github/workflows/release-please.yml:
     ignore:
       - 'input "client-id" is not defined in action "actions/create-github-app-token@v3"'
