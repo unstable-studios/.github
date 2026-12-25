@@ -105,7 +105,7 @@ jobs:
         env:
           EXTRA_MODE: ${{ inputs.extra-worker-secrets }}
 
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Shared setup: setup-node -> packageManager-aware pnpm version
       # resolution -> pnpm/action-setup -> store cache -> GitHub Packages
@@ -124,7 +124,7 @@ jobs:
 
       - name: Setup Doppler
         if: inputs.doppler-project != ''
-        uses: dopplerhq/cli-action@v4
+        uses: dopplerhq/cli-action@4819d808ab99e5cde19a0637a16536a4038fad73 # v4.0.1
 
       - name: Run migrations
         if: inputs.migration-command != ''

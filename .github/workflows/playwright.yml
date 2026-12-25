@@ -75,7 +75,7 @@ jobs:
       run:
         working-directory: ${{ inputs.working-directory }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - uses: unstable-studios/.github/.github/actions/setup-pnpm@main
         with:
@@ -93,7 +93,7 @@ jobs:
       # self-hosted runners takes minutes.
       - name: Cache Playwright browsers
         if: runner.environment == 'github-hosted'
-        uses: actions/cache@v6
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles(format('{0}/pnpm-lock.yaml', inputs.working-directory)) }}
@@ -109,7 +109,7 @@ jobs:
 
       - name: Setup Doppler
         if: inputs.doppler-project != ''
-        uses: dopplerhq/cli-action@v4
+        uses: dopplerhq/cli-action@4819d808ab99e5cde19a0637a16536a4038fad73 # v4.0.1
 
       - name: E2E tests
         run: ${{ inputs.doppler-project != '' && format('doppler run -p {0} -c {1} -- ', inputs.doppler-project, inputs.doppler-config) || '' }}${{ inputs.playwright-script }}
@@ -122,7 +122,7 @@ jobs:
       # repository root.
       - name: Upload Playwright report
         if: failure() && inputs.report-path != ''
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: playwright-report
           path: ${{ inputs.report-path }}

@@ -56,11 +56,11 @@ jobs:
     env:
       DEVELOPER_DIR: /Applications/Xcode_${{ vars.RUNS_ON_MACOS && matrix.xcode || matrix.hosted-xcode || matrix.xcode }}.app/Contents/Developer
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # One job, not a separate "changes" job: a docs-only pull request ends
       # here with success, so a required check still reports.
-      - uses: dorny/paths-filter@v4
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: changes
         if: github.event_name == 'pull_request' && inputs.skip-on-docs-only
         with:
