@@ -64,11 +64,26 @@ jobs:
           E2E_JOB: ${{ inputs.e2e-job }}
         run: |
           set -euo pipefail
+          # Reads are tried four times, so one failed call doesn't end an hour's
+          # wait. Read into a variable before testing it: in `[ "$(...)" ]` a
+          # failure is an empty answer, not an error, and an error must fail this
+          # job, never pass for "nothing to do".
+          retry() {
+            local out try
+            for try in 1 2 3 4; do
+              if out=$("$@"); then
+                printf '%s\n' "$out"
+                return 0
+              fi
+              [ "$try" = 4 ] || sleep 15
+            done
+            return 1
+          }
           # The open PR whose head is that branch in this repo (not a fork's
           # same-named branch); the API filters by owner, then by repo here.
           below_ref=$(jq -rn --arg r "$BELOW_REF" '$r | @uri')
           pr_below() {
-            gh api "repos/$REPO/pulls?state=open&per_page=100&head=${REPO%%/*}:$below_ref" \
+            retry gh api "repos/$REPO/pulls?state=open&per_page=100&head=${REPO%%/*}:$below_ref" \
               | jq -c --arg repo "$REPO" '[.[] | select(.head.repo.full_name == $repo)][0] // empty'
           }
           # Whether this PR still contains the head commit of the PR below, so its
@@ -78,7 +93,7 @@ jobs:
           # commits listed) only costs a re-run of decide, which compares again.
           contains_below() {
             local parents
-            parents=$(gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" --jq '.[].parents[].sha')
+            parents=$(retry gh api --paginate "repos/$REPO/pulls/$PR/commits?per_page=100" --jq '.[].parents[].sha')
             grep -Fxq "$sha" <<<"$parents"
           }
           # One push of a whole stack is an event per PR: let the PR below show
@@ -104,7 +119,7 @@ jobs:
           # The newest run of the CI workflow for that PR's branch and commit
           # in this repo: a fork PR with the same commit has its own runs.
           latest_run() {
-            gh api "repos/$REPO/actions/runs?head_sha=$sha&event=pull_request&per_page=100" \
+            retry gh api "repos/$REPO/actions/runs?head_sha=$sha&event=pull_request&per_page=100" \
               | jq -r --arg repo "$REPO" --arg branch "$BELOW_REF" --arg wf "/$CI_WORKFLOW" '
                   [.workflow_runs[]
                    | select(.head_repository.full_name == $repo and .head_branch == $branch and (.path | endswith($wf)))]
@@ -115,36 +130,50 @@ jobs:
             echo "::warning::#$number has no $CI_WORKFLOW run on $sha to re-run; push to it to test it"
             exit 0
           fi
-          # Again when another re-run got in first.
           while true; do
-            # A job can be re-run only once its run is done.
-            gh run watch "$run" --repo "$REPO" --interval 30 > /dev/null || true
-            jobs=$(gh run view "$run" --repo "$REPO" --json status,attempt,jobs)
-            if [ "$(jq -r .status <<<"$jobs")" != "completed" ]; then
-              echo "::warning::Run $run of #$number didn't finish; re-run its \"$DECIDE_JOB\" job by hand"
-              exit 1
-            fi
-            # A push while waiting starts a newer run, which decides for itself.
-            if [ "$(pr_below | jq -r '.head.sha // empty')" != "$sha" ] || [ "$(latest_run)" != "$run" ]; then
-              echo "#$number has a newer run; it decides for itself"
-              exit 0
-            fi
-            # Failed tests ran too: that gate is red already, and running them again
-            # on every push up here would test nothing new.
-            e2e=$(jq -r --arg name "$E2E_JOB" '[.jobs[] | select(.name == $name)][0].conclusion // empty' <<<"$jobs")
+            jobs=$(retry gh run view "$run" --repo "$REPO" --json status,attempt,jobs)
+            # The tests job's result, or its status while it runs; nothing while it
+            # isn't listed. Read only once decide succeeded in this attempt: before
+            # that, a re-run could still list the attempt before it.
+            e2e=$(jq -r --arg decide "$DECIDE_JOB" --arg e2e "$E2E_JOB" '
+              [.jobs[] | select(.name == $decide)][0] as $d
+              | [.jobs[] | select(.name == $e2e)][0] as $t
+              | if $d.conclusion != "success" or $t == null then ""
+                elif ($t.conclusion // "") != "" then $t.conclusion
+                else $t.status end' <<<"$jobs")
+            # Once the tests are to run, that run's gate needs them to pass, so there
+            # is nothing to wait for. Failed tests count: the gate is red already.
             case "$e2e" in
-              success | failure | timed_out)
-                echo "Run $run of #$number already ran the tests ($e2e)"
+              "" | skipped | cancelled) ;;
+              *)
+                echo "Run $run of #$number runs the tests itself ($e2e)"
                 exit 0
                 ;;
             esac
+            # A job can be re-run only once its run is done.
+            if [ "$(jq -r .status <<<"$jobs")" != "completed" ]; then
+              sleep 30
+              continue
+            fi
+            # A push while waiting starts a newer run, which decides for itself. Run
+            # ids only go up; a list without this run is no sign of a newer one.
+            below=$(pr_below)
+            newest=$(latest_run)
+            if [ -z "$below" ]; then
+              echo "#$number isn't open any more; nothing to do"
+              exit 0
+            fi
+            if [ "$(jq -r .head.sha <<<"$below")" != "$sha" ] || [ "${newest:-0}" -gt "$run" ]; then
+              echo "#$number has a newer run; it decides for itself"
+              exit 0
+            fi
             job=$(jq -r --arg name "$DECIDE_JOB" '[.jobs[] | select(.name == $name)][0] | (.databaseId // empty)' <<<"$jobs")
             if [ -z "$job" ]; then
               echo "Run $run of #$number has no \"$DECIDE_JOB\" job (a release PR, or another caller job name)"
               exit 0
             fi
             echo "#$PR no longer covers #$number; re-running \"$DECIDE_JOB\" in run $run"
-            if gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" > /dev/null; then
+            if refusal=$(gh api -X POST "repos/$REPO/actions/jobs/$job/rerun" 2>&1 > /dev/null); then
               exit 0
             fi
             # GitHub refuses a re-run while another one is in progress: from a
@@ -152,12 +181,16 @@ jobs:
             # that one and look again; any other refusal is an error.
             attempt=$(jq -r .attempt <<<"$jobs")
             for try in 1 2 3 4 5 6; do
-              if [ "$(gh run view "$run" --repo "$REPO" --json attempt -q .attempt)" -gt "$attempt" ]; then
+              now=$(retry gh run view "$run" --repo "$REPO" --json attempt -q .attempt)
+              if [ "$now" -gt "$attempt" ]; then
                 echo "Another re-run of $run is in progress"
                 continue 2
               fi
               [ "$try" = 6 ] || sleep 5
             done
-            echo "::error::Couldn't re-run \"$DECIDE_JOB\" in run $run of #$number; re-run it by hand or push to #$number"
+            # Every push here without the commits of the PR below re-runs its decide
+            # while its tests are skipped for another reason (docs only, another PR
+            # on it). That isn't detected here: it would take decide.yml's rules.
+            echo "::error::#$number needs a new run: its tests may not have run on $sha, and GitHub refused to re-run \"$DECIDE_JOB\" in run $run (attempt $attempt): ${refusal//$'\n'/ }. A run can be re-run 50 times, within 30 days. Push a commit to #$number to start a new one."
             exit 1
           done
