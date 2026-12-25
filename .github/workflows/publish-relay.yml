@@ -49,6 +49,15 @@ on:
         description: "Comma-separated list of Relay file IDs"
         value: ${{ jobs.upload.outputs.file_ids }}
 
+# One upload at a time per calling repo, org and product. `queue: max` keeps every
+# waiting run (by default a newer one replaces the one waiting, and that version would
+# never be uploaded).
+# https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#concurrency
+concurrency:
+  group: publish-relay-${{ inputs.org }}-${{ inputs.product }}
+  cancel-in-progress: false
+  queue: max
+
 jobs:
   upload:
     runs-on: ${{ vars.RUNS_ON || 'ubuntu-latest' }}
