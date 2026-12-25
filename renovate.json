@@ -1,6 +1,14 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "config:recommended"
+    "config:recommended",
+    "helpers:pinGitHubActionDigestsToSemver"
+  ],
+  "packageRules": [
+    {
+      "description": "The org's own workflows and actions stay at @main",
+      "matchPackageNames": ["unstable-studios/**"],
+      "pinDigests": false
+    }
   ]
 }

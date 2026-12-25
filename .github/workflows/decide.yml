@@ -69,10 +69,10 @@ jobs:
     steps:
       # On a pull request paths-filter lists the changed files through the
       # API; any other event needs the repository.
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         if: github.event_name != 'pull_request' && (inputs.skip-on-docs-only || inputs.filters != '')
 
-      - uses: dorny/paths-filter@v4
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: filter
         if: inputs.skip-on-docs-only
         with:
@@ -93,7 +93,7 @@ jobs:
               - '!**/.prettierignore'
               - '!**/.gitignore'
 
-      - uses: dorny/paths-filter@v4
+      - uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
         id: caller
         if: inputs.filters != ''
         with:
