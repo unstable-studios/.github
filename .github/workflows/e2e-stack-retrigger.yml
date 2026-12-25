@@ -125,20 +125,28 @@ jobs:
                    | select(.head_repository.full_name == $repo and .head_branch == $branch and (.path | endswith($wf)))]
                   | sort_by(.created_at) | last | (.id // empty)'
           }
-          run=$(latest_run)
+          # GitHub's list can lag. No run at all is normal only for a commit GitHub
+          # started none on (a merge conflict when it was pushed, or [skip ci]). The
+          # list can't tell the two apart, and the first may hide a green gate.
+          for try in 1 2 3 4; do
+            run=$(latest_run)
+            if [ -n "$run" ]; then break; fi
+            [ "$try" = 4 ] || sleep 15
+          done
           if [ -z "$run" ]; then
-            echo "::warning::#$number has no $CI_WORKFLOW run on $sha to re-run; push to it to test it"
-            exit 0
+            echo "::error::#$number needs a new run: GitHub lists no $CI_WORKFLOW run on $sha, so its tests may not have run. Resolve any merge conflict on #$number, then push a commit to it to start one."
+            exit 1
           fi
           while true; do
             jobs=$(retry gh run view "$run" --repo "$REPO" --json status,attempt,jobs)
             # The tests job's result, or its status while it runs; nothing while it
-            # isn't listed. Read only once decide succeeded in this attempt: before
-            # that, a re-run could still list the attempt before it.
+            # isn't listed. It counts only if it started after decide succeeded: a
+            # re-run could still list the attempt before it. (Job ids don't tell; the
+            # times of a job that wasn't re-run stay as they were.)
             e2e=$(jq -r --arg decide "$DECIDE_JOB" --arg e2e "$E2E_JOB" '
               [.jobs[] | select(.name == $decide)][0] as $d
               | [.jobs[] | select(.name == $e2e)][0] as $t
-              | if $d.conclusion != "success" or $t == null then ""
+              | if $d.conclusion != "success" or $t == null or $t.startedAt < $d.completedAt then ""
                 elif ($t.conclusion // "") != "" then $t.conclusion
                 else $t.status end' <<<"$jobs")
             # Once the tests are to run, that run's gate needs them to pass, so there
