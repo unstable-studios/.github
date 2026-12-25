@@ -9,7 +9,7 @@ Org-level reusable GitHub Actions workflows for Unstable Studios.
 | [`ci.yml`](.github/workflows/ci.yml) | Lint, typecheck, build, test in one job; release PRs get the release checks, docs-only PRs end early | `node-version`, `doppler-project`, scripts, `release-app-login`, `timeout-minutes` |
 | [`decide.yml`](.github/workflows/decide.yml) | One decision job per run: whether the browser tests run (the top PR of a stack or a lone PR, once it's ready) and which of the caller's path filters match | `only-stack-top`, `skip-on-docs-only`, `filters` |
 | [`playwright.yml`](.github/workflows/playwright.yml) | Playwright tests as their own job, where `decide.yml` says they run | `playwright-script`, `playwright-install-args`, `report-path`, `doppler-project` |
-| [`e2e-stack-retrigger.yml`](.github/workflows/e2e-stack-retrigger.yml) | Run the tests on the PR below when the one above closes or moves | `ci-workflow`, `decide-job` |
+| [`e2e-stack-retrigger.yml`](.github/workflows/e2e-stack-retrigger.yml) | Run the tests on the PR below when the one above closes, moves or drops its commits | `ci-workflow`, `decide-job` |
 | [`ci-apple.yml`](.github/workflows/ci-apple.yml) | Run an Apple app's test script on a Mac with Xcode | `script`, `matrix`, `pull-request-matrix` |
 | [`release-please.yml`](.github/workflows/release-please.yml) | Automated versioning and changelogs | `config-file`, `manifest-file`, `mark-latest`, `environment` |
 | [`release-pr-check.yml`](.github/workflows/release-pr-check.yml) | Release PR checks for callers whose tests aren't `ci.yml` (`ci-apple.yml`, a repo's own jobs) | `manifest-file`, `release-app-login` |
@@ -452,14 +452,15 @@ jobs:
 - `decide` reads the PR's draft state from the API, not from the event, so a re-run sees the PR as it is now.
 - `changes` is a JSON array of the names of the caller's `filters` that match (`[]` with none); a file matches a filter when it matches any of its patterns. Read it with `|| '[]'`: the output is empty when `decide` was skipped or failed, and `fromJSON('')` is an error in a condition that is evaluated then (one with `always()`).
 - `report-path` uploads those paths (from the repository root, one per line) as the `playwright-report` artifact, kept 14 days, when the test job fails. Empty by default.
-- A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes, moves to another base or goes back to draft, the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: it waits for that PR's latest run in this repo (up to an hour), and unless the tests already passed there or a newer run exists, re-runs its `decide` job; GitHub re-runs the jobs that depend on it (the tests, the gate and any job gated on `changes`). A re-run tests the merge commit the run started with. Runs older than 30 days can't be re-run: push to the PR instead.
+- A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes, moves to another base, goes back to draft or is rewritten without the commits of the PR below (rebased onto main, say), the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: it waits for that PR's latest run in this repo (up to an hour), and unless the tests already ran there or a newer run exists, re-runs its `decide` job; GitHub re-runs the jobs that depend on it (the tests, the gate and any job gated on `changes`). A re-run tests the merge commit the run started with. Runs older than 30 days can't be re-run: push to the PR instead. It runs on `ubuntu-latest`, never on `vars.RUNS_ON`, so it can't hold the runner that run needs; the time it waits is billed in a private repo. A push to a PR into the default branch or to a draft starts no runner, and one to a stacked PR that still contains the PR below ends in under a minute.
+- Right after a draft is marked ready, or the PR above closes, moves or drops the commits of the PR below, the head commit still shows the earlier green gate, with the tests skipped, until the new run or re-run posts its own. Wait for that run's `e2e / e2e` before merging such a PR, and don't use auto-merge on it. Say so in the repo's CLAUDE.md.
 
 ```yaml
 # .github/workflows/e2e-stack-retrigger.yml
 name: E2E stack retrigger
 on:
   pull_request:
-    types: [closed, edited, converted_to_draft]
+    types: [closed, edited, converted_to_draft, synchronize]
 
 permissions:
   actions: write
