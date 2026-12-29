@@ -91,17 +91,21 @@ jobs:
 
       # GitHub-hosted runners only: uploading to GitHub's cache from
       # self-hosted runners (echo-turbine) is slower than downloading providers.
+      # Providers only, never the rest of .terraform: init doesn't update a
+      # module that is already in .terraform/modules, so a cached copy of one
+      # sourced at a branch (this repo's terraform/ modules at ?ref=main) would
+      # stay at the commit it was cached at.
       - name: Cache Terraform plugins
         if: runner.environment == 'github-hosted'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
-            ${{ inputs.working-directory }}/.terraform
+            ${{ inputs.working-directory }}/.terraform/providers
             ~/.terraform.d/plugin-cache
           key: terraform-${{ runner.os }}-${{ hashFiles(format('{0}/.terraform.lock.hcl', inputs.working-directory), format('{0}/backend.tf', inputs.working-directory)) }}
 
-      # -reconfigure: a cached .terraform (keyed on backend.tf, which not every repo has) can
-      # name an earlier backend; without it, init stops on "backend configuration changed".
+      # -reconfigure: a workspace that kept a .terraform from an earlier run can name an
+      # earlier backend; without it, init stops on "backend configuration changed".
       - name: Terraform init
         run: |
           if [ -n "$DOPPLER_PROJECT" ]; then

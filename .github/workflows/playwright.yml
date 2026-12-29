@@ -60,7 +60,7 @@ on:
         type: string
         default: "playwright-report"
       cleanup-script:
-        description: "Command run after the tests whether they passed, failed or were cancelled, with the same Doppler config (deleting the test users a stopped run left, say). Empty to skip"
+        description: "Command run after the tests whether they passed, failed or were cancelled, with the same Doppler config (deleting the test users a stopped run left, say). If it fails, the job fails. Empty to skip"
         type: string
         default: ""
     secrets:
@@ -148,7 +148,7 @@ jobs:
         if: failure() && inputs.report-path != ''
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: ${{ inputs.report-name }}
+          name: ${{ inputs.report-name || 'playwright-report' }}
           path: |
             ${{ inputs.report-path }}
             !**/.playwright-artifacts-*/**
