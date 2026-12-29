@@ -58,7 +58,7 @@ on:
       doppler-exclude-keys:
         description: "Regex pattern for Doppler keys to exclude from Wrangler sync (e.g. CI-only keys)"
         type: string
-        default: "^(DOPPLER_|CLOUDFLARE_|GH_|AWS_)"
+        default: "^(DOPPLER_|CLOUDFLARE_|GH_|AWS_|AUTH0_TEST_)"
       extra-worker-secrets:
         description: "What to do with Worker secrets the Doppler sync did not send as secrets (needs sync-doppler-secrets): warn (list the names as a warning and continue), fail (list the names and fail before deploy) or prune (list the names, then delete them after a successful deploy; deletes production secrets, so opt in knowingly)."
         type: string
