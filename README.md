@@ -8,7 +8,7 @@ Org-level reusable GitHub Actions workflows for Unstable Studios.
 |----------|---------|------------|
 | [`ci.yml`](.github/workflows/ci.yml) | Lint, typecheck, build, test in one job; release PRs get the release checks, docs-only PRs end early | `node-version`, `doppler-project`, scripts, `release-app-login`, `timeout-minutes` |
 | [`decide.yml`](.github/workflows/decide.yml) | One decision job per run: whether the browser tests run (the top PR of a stack or a lone PR, once it's ready) and which of the caller's path filters match | `only-stack-top`, `skip-on-docs-only`, `filters` |
-| [`playwright.yml`](.github/workflows/playwright.yml) | Playwright tests as their own job, where `decide.yml` says they run | `playwright-script`, `playwright-install-args`, `report-path`, `doppler-project` |
+| [`playwright.yml`](.github/workflows/playwright.yml) | Playwright tests as their own job, where `decide.yml` says they run | `playwright-script`, `playwright-install-args`, `report-path`, `report-name`, `cleanup-script`, `doppler-project` |
 | [`e2e-stack-retrigger.yml`](.github/workflows/e2e-stack-retrigger.yml) | Run the tests on the PR below when the one above closes, moves or drops its commits | `ci-workflow`, `decide-job` |
 | [`ci-apple.yml`](.github/workflows/ci-apple.yml) | Run an Apple app's test script on a Mac with Xcode | `script`, `matrix`, `pull-request-matrix` |
 | [`release-please.yml`](.github/workflows/release-please.yml) | Automated versioning and changelogs | `config-file`, `manifest-file`, `mark-latest`, `environment` |
@@ -21,6 +21,12 @@ Org-level reusable GitHub Actions workflows for Unstable Studios.
 | [`publish-relay.yml`](.github/workflows/publish-relay.yml) | Publish release artifacts to Relay | `org`, `product`, `version`, `artifact-name`, `artifact-path` |
 | [`publish-testflight.yml`](.github/workflows/publish-testflight.yml) | Archive an iOS app, sign it and upload it to TestFlight | `project`, `scheme`, `version` |
 | [`stale.yml`](.github/workflows/stale.yml) | Auto-close stale issues and PRs | `days-before-stale`, `days-before-close` |
+
+## Terraform Modules
+
+| Module | Purpose | Inputs |
+|--------|---------|--------|
+| [`terraform/auth0-test-client`](terraform/auth0-test-client) | An app's CI client on the Auth0 test tenant, for signed-in browser tests, and its Doppler values | `app`, `doppler_project`, `doppler_config` |
 
 ## Usage
 
@@ -451,7 +457,7 @@ jobs:
 - A lower PR's green gate means the tests are left to the top PR, not that they passed on it. Merge a stack from its top (`gh stack merge`); merging a lower PR on its own merges code the tests haven't run on.
 - `decide` reads the PR's draft state from the API, not from the event, so a re-run sees the PR as it is now.
 - `changes` is a JSON array of the names of the caller's `filters` that match (`[]` with none); a file matches a filter when it matches any of its patterns. Read it with `|| '[]'`: the output is empty when `decide` was skipped or failed, and `fromJSON('')` is an error in a condition that is evaluated then (one with `always()`).
-- `report-path` uploads those paths (from the repository root, one per line) as the `playwright-report` artifact, kept 14 days, when the test job fails. Empty by default.
+- `report-path` uploads those paths (from the repository root, one per line) as the `playwright-report` artifact (`report-name`), kept 14 days, when the test job fails. Empty by default.
 - A PR's place in a stack can change without a run on it: a PR opened on top of it doesn't stop tests already running (harmless), and when the PR above closes, moves to another base, goes back to draft or is rewritten without the commits of the PR below (rebased onto main, say), the PR below becomes the top while its last run skipped the tests. `e2e-stack-retrigger.yml` covers the second case: unless that PR's latest run in this repo runs the tests itself or a newer one exists, it waits for that run to end (up to an hour) and re-runs its `decide` job; GitHub re-runs the jobs that depend on it (the tests, the gate and any job gated on `changes`). A re-run tests the merge commit the run started with. GitHub re-runs a run at most 50 times and within 30 days: past that the job fails and says to push to the PR below instead. GitHub also starts no `pull_request` workflow on a PR with a merge conflict, so when the PR above has one, rewriting it, closing it or turning it back into a draft re-runs nothing below. The PR below then stands alone with a green gate and no browser tests: push a commit to it before merging it.
 - `e2e-stack-retrigger.yml` runs on `ubuntu-latest`, never on `vars.RUNS_ON`, so it can't hold the runner that run needs; the time it waits is billed in a private repo. A push to a PR into the default branch or to a draft starts no runner, and one to a stacked PR that still contains the PR below ends in under a minute.
 - Right after a draft is marked ready, or the PR above closes, moves or drops the commits of the PR below, the head commit still shows the earlier green gate, with the tests skipped, until the new run or re-run posts its own. Wait for that run's `e2e / e2e` before merging such a PR, and don't use auto-merge on it. Say so in the repo's CLAUDE.md.
@@ -475,6 +481,70 @@ jobs:
       decide-job: decide / decide
       e2e-job: e2e / e2e
 ```
+
+### Signed-in Browser Tests
+
+Tests that open the app already signed in, as a throwaway user on the Auth0 test tenant ([`@unstable-studios/auth0/testing`](https://github.com/unstable-studios/echo-libs/tree/main/packages/auth0#signed-in-tests-playwright)). Three parts: a client on the test tenant (the Terraform module below), the app's own SPA client and API there, and a second call of `playwright.yml`.
+
+**The client.** [`terraform/auth0-test-client`](terraform/auth0-test-client) makes the app's CI client on the test tenant: the password-realm grant to sign a test user in without a login page, enabled on the `test-users` connection, and the Management API scopes `create:users`, `read:users` and `delete:users`. It writes what the tests read to the app's Doppler config.
+
+```hcl
+# infra/auth0-test.tf
+provider "auth0" {
+  alias         = "test"
+  domain        = data.doppler_secrets.this.map.AUTH0_TEST_MGMT_DOMAIN
+  client_id     = data.doppler_secrets.this.map.AUTH0_TEST_MGMT_CLIENT_ID
+  client_secret = data.doppler_secrets.this.map.AUTH0_TEST_MGMT_CLIENT_SECRET
+  audience      = data.doppler_secrets.this.map.AUTH0_TEST_MGMT_AUDIENCE
+}
+
+module "auth0_test_client" {
+  source    = "git::https://github.com/unstable-studios/.github.git//terraform/auth0-test-client?ref=main"
+  providers = { auth0 = auth0.test }
+
+  app             = "my-app"
+  doppler_project = "my-app"
+}
+```
+
+| Doppler key | Written by | Value |
+| --- | --- | --- |
+| `AUTH0_TEST_MGMT_DOMAIN`, `AUTH0_TEST_MGMT_CLIENT_ID`, `AUTH0_TEST_MGMT_CLIENT_SECRET`, `AUTH0_TEST_MGMT_AUDIENCE` | By hand, once, as references to Doppler `auth0-test/base` | The test tenant's management client, for the `auth0.test` provider |
+| `AUTH0_TEST_TENANT_DOMAIN` | The module | The test tenant's own domain |
+| `AUTH0_TEST_CI_CLIENT_ID`, `AUTH0_TEST_CI_CLIENT_SECRET` | The module | The CI client |
+| `AUTH0_TEST_CI_CONNECTION` | The module | `test-users` |
+
+- The module refuses any tenant that isn't in its own list of test tenants: it reads the domain from the tenant the provider is signed in to, so a provider pointed at a live tenant fails the plan. A tenant without the `test-users` connection (echo-core's `auth0-test-core` stack makes it) fails too.
+- The app's SPA client and API on the test tenant stay in the app's Terraform, on the same `auth0.test` provider, with their values written under `AUTH0_TEST_` names of the app's choosing (`AUTH0_TEST_CLIENT_ID`, `AUTH0_TEST_AUDIENCE`). A `post-login` action is bound with `auth0_trigger_action` (singular) and returns early for other apps' clients: the tenant is shared.
+- `deploy-cloudflare.yml` leaves `AUTH0_TEST_*` out of the Worker by default. A caller with its own `doppler-exclude-keys` adds `AUTH0_TEST_` to it.
+- `?ref=main` follows this repo, like the workflows. `terraform init` in CI fetches it fresh; locally, `terraform init -upgrade` picks up a change.
+- The module's tests are offline: `terraform init && terraform test` in its folder.
+
+**The job.** A second call of `playwright.yml`, with a command that deletes the users a stopped run left:
+
+```yaml
+  signed-in:
+    needs: decide
+    if: needs.decide.outputs.e2e == 'true'
+    uses: unstable-studios/.github/.github/workflows/playwright.yml@main
+    with:
+      playwright-script: pnpm e2e:signed-in
+      # runs when the tests failed or the run was cancelled too
+      cleanup-script: pnpm e2e:signed-in:cleanup
+      report-name: playwright-report-signed-in
+      report-path: |
+        playwright-report-signed-in/
+        test-results-signed-in/
+      doppler-project: my-app
+      doppler-config: base
+    secrets:
+      DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+```
+
+- The job reads secrets, so the caller's `decide` job runs only for the repo's own pull requests by a person or by Claude's sessions, not Renovate's or Dependabot's: their package versions haven't been looked at yet.
+- `cleanup-script` is the app's own command around the package's `cleanUp`. It runs with the same Doppler config as the tests, and is skipped when the tests never started.
+- `report-name` keeps this job's report apart from the local browser tests' in the same run.
+- The upload never includes `.playwright-artifacts-*`, where a stopped run leaves raw traces with the test users' tokens.
 
 ### CI for an Apple App
 
