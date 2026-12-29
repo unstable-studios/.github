@@ -1,5 +1,5 @@
 output "tenant_domain" {
-  description = "The test tenant's own domain (AUTH0_TEST_TENANT_DOMAIN)"
+  description = "The test tenant's auth0.com domain (AUTH0_TEST_TENANT_DOMAIN)"
   value       = local.tenant_domain
 }
 

@@ -1,31 +1,7 @@
 # Offline: both providers are mocked. Run with `terraform init && terraform test`.
 
 mock_provider "auth0" {
-  mock_data "auth0_tenant" {
-    defaults = {
-      domain                    = "unstablestudios-dev.us.auth0.com"
-      management_api_identifier = "https://unstablestudios-dev.us.auth0.com/api/v2/"
-    }
-  }
-
-  mock_data "auth0_connection" {
-    defaults = {
-      id   = "con_test"
-      name = "test-users"
-    }
-  }
-
-  mock_resource "auth0_client" {
-    defaults = {
-      client_id = "ci-client-id"
-    }
-  }
-
-  mock_resource "auth0_client_credentials" {
-    defaults = {
-      client_secret = "ci-client-secret"
-    }
-  }
+  source = "./tests/mocks"
 }
 
 mock_provider "doppler" {}
@@ -50,6 +26,21 @@ run "creates_the_client_on_the_test_tenant" {
   }
 
   assert {
+    condition     = auth0_client.ci.app_type == "regular_web" && auth0_client.ci.is_first_party && auth0_client.ci.oidc_conformant
+    error_message = "The client is a confidential first-party app."
+  }
+
+  assert {
+    condition     = auth0_client_credentials.ci.client_id == "ci-client-id" && auth0_client_credentials.ci.authentication_method == "client_secret_post"
+    error_message = "The client sends its secret in the request body, as the tests do."
+  }
+
+  assert {
+    condition     = auth0_client_grant.ci_management.client_id == "ci-client-id"
+    error_message = "The Management API grant is this client's."
+  }
+
+  assert {
     condition     = toset(auth0_client_grant.ci_management.scopes) == toset(["create:users", "read:users", "delete:users"])
     error_message = "The Management API grant is the three user scopes and no other."
   }
@@ -60,8 +51,8 @@ run "creates_the_client_on_the_test_tenant" {
   }
 
   assert {
-    condition     = auth0_connection_client.ci_test_users.connection_id == "con_test"
-    error_message = "The client is enabled on the test-users connection."
+    condition     = auth0_connection_client.ci_test_users.connection_id == "con_test" && auth0_connection_client.ci_test_users.client_id == "ci-client-id"
+    error_message = "This client is enabled on the test-users connection."
   }
 }
 
@@ -77,8 +68,8 @@ run "writes_the_values_the_tests_read" {
   }
 
   assert {
-    condition     = doppler_secret.ci_client_secret.name == "AUTH0_TEST_CI_CLIENT_SECRET" && doppler_secret.ci_client_secret.visibility == "masked"
-    error_message = "AUTH0_TEST_CI_CLIENT_SECRET is masked."
+    condition     = doppler_secret.ci_client_secret.name == "AUTH0_TEST_CI_CLIENT_SECRET" && nonsensitive(doppler_secret.ci_client_secret.value) == "ci-client-secret" && doppler_secret.ci_client_secret.visibility == "masked"
+    error_message = "AUTH0_TEST_CI_CLIENT_SECRET is the client's secret, masked."
   }
 
   assert {
@@ -89,9 +80,17 @@ run "writes_the_values_the_tests_read" {
   assert {
     condition = alltrue([
       for secret in [doppler_secret.tenant_domain, doppler_secret.ci_client_id, doppler_secret.ci_client_secret, doppler_secret.ci_connection] :
-      secret.project == "my-app" && secret.config == "base"
+      secret.project == "my-app" && secret.config == "ci"
     ])
-    error_message = "Every value goes to the caller's Doppler project, config base unless another is given."
+    error_message = "Every value goes to the caller's Doppler project, config ci unless another is given."
+  }
+
+  assert {
+    condition = alltrue([
+      for secret in [doppler_secret.tenant_domain, doppler_secret.ci_client_id, doppler_secret.ci_connection] :
+      secret.visibility == "unmasked"
+    ])
+    error_message = "Only the secret is masked."
   }
 }
 
@@ -107,6 +106,16 @@ run "refuses_a_tenant_that_is_not_a_test_tenant" {
   }
 
   expect_failures = [auth0_client.ci]
+}
+
+run "refuses_a_config_that_holds_live_secrets" {
+  command = plan
+
+  variables {
+    doppler_config = "base"
+  }
+
+  expect_failures = [var.doppler_config]
 }
 
 run "refuses_an_app_name_that_is_not_a_slug" {
