@@ -486,7 +486,9 @@ jobs:
 
 Tests that open the app already signed in, as a throwaway user on the Auth0 test tenant ([`@unstable-studios/auth0/testing`](https://github.com/unstable-studios/echo-libs/tree/main/packages/auth0#signed-in-tests-playwright)). Three parts: a client on the test tenant (the Terraform module below), the app's own SPA client and API there, and a second call of `playwright.yml`.
 
-**The client.** [`terraform/auth0-test-client`](terraform/auth0-test-client) makes the app's CI client on the test tenant: the password-realm grant to sign a test user in without a login page, enabled on the `test-users` connection, and the Management API scopes `create:users`, `read:users` and `delete:users`. It writes what the tests read to the app's Doppler config.
+Test values live in a Doppler config of their own, `ci`. The job that runs the tests reads the whole config it is given, and a pull request's code runs in that job, so it never gets `base`: that holds the app's live secrets and the test tenant's management client.
+
+**The client.** [`terraform/auth0-test-client`](terraform/auth0-test-client) makes the app's CI client on the test tenant: the password-realm grant to sign a test user in without a login page, enabled on the `test-users` connection, and the Management API scopes `create:users`, `read:users` and `delete:users`. It writes what the tests read to the `ci` config.
 
 ```hcl
 # infra/auth0-test.tf
@@ -498,34 +500,54 @@ provider "auth0" {
   audience      = data.doppler_secrets.this.map.AUTH0_TEST_MGMT_AUDIENCE
 }
 
+provider "doppler" {
+  alias         = "ci"
+  doppler_token = data.doppler_secrets.this.map.DOPPLER_TOKEN_CI
+}
+
 module "auth0_test_client" {
-  source    = "git::https://github.com/unstable-studios/.github.git//terraform/auth0-test-client?ref=main"
-  providers = { auth0 = auth0.test }
+  source = "git::https://github.com/unstable-studios/.github.git//terraform/auth0-test-client?ref=main"
+  providers = {
+    auth0   = auth0.test
+    doppler = doppler.ci
+  }
 
   app             = "my-app"
   doppler_project = "my-app"
 }
 ```
 
-| Doppler key | Written by | Value |
-| --- | --- | --- |
-| `AUTH0_TEST_MGMT_DOMAIN`, `AUTH0_TEST_MGMT_CLIENT_ID`, `AUTH0_TEST_MGMT_CLIENT_SECRET`, `AUTH0_TEST_MGMT_AUDIENCE` | By hand, once, as references to Doppler `auth0-test/base` | The test tenant's management client, for the `auth0.test` provider |
-| `AUTH0_TEST_TENANT_DOMAIN` | The module | The test tenant's own domain |
-| `AUTH0_TEST_CI_CLIENT_ID`, `AUTH0_TEST_CI_CLIENT_SECRET` | The module | The CI client |
-| `AUTH0_TEST_CI_CONNECTION` | The module | `test-users` |
+| Doppler key | Config | Written by | Value |
+| --- | --- | --- | --- |
+| `AUTH0_TEST_MGMT_DOMAIN`, `AUTH0_TEST_MGMT_CLIENT_ID`, `AUTH0_TEST_MGMT_CLIENT_SECRET`, `AUTH0_TEST_MGMT_AUDIENCE` | `base` | By hand, once, as references to Doppler `auth0-test/base` | The test tenant's management client, for the `auth0.test` provider |
+| `DOPPLER_TOKEN_CI` | `base` | By hand, once | A service token for the `ci` config with write access: Terraform writes with it, and the test job reads with it |
+| `AUTH0_TEST_TENANT_DOMAIN` | `ci` | The module | The test tenant's `auth0.com` domain |
+| `AUTH0_TEST_CI_CLIENT_ID`, `AUTH0_TEST_CI_CLIENT_SECRET` | `ci` | The module | The CI client |
+| `AUTH0_TEST_CI_CONNECTION` | `ci` | The module | `test-users` |
 
-- The module refuses any tenant that isn't in its own list of test tenants: it reads the domain from the tenant the provider is signed in to, so a provider pointed at a live tenant fails the plan. A tenant without the `test-users` connection (echo-core's `auth0-test-core` stack makes it) fails too.
-- The app's SPA client and API on the test tenant stay in the app's Terraform, on the same `auth0.test` provider, with their values written under `AUTH0_TEST_` names of the app's choosing (`AUTH0_TEST_CLIENT_ID`, `AUTH0_TEST_AUDIENCE`). A `post-login` action is bound with `auth0_trigger_action` (singular) and returns early for other apps' clients: the tenant is shared.
-- `deploy-cloudflare.yml` leaves `AUTH0_TEST_*` out of the Worker by default. A caller with its own `doppler-exclude-keys` adds `AUTH0_TEST_` to it.
-- `?ref=main` follows this repo, like the workflows. `terraform init` in CI fetches it fresh; locally, `terraform init -upgrade` picks up a change.
+- The module refuses any tenant that isn't in its own list of test tenants. It checks the domain the provider sends its calls to, so a provider set to a live tenant fails the plan. A tenant without the `test-users` connection (echo-core's `auth0-test-core` stack makes it) fails too.
+- It refuses to write to `base`, `release` or `prd`. The `AUTH0_TEST_` prefix is a second guard: a value in the wrong config can't replace a live `AUTH0_*` one.
+- It fails when Auth0 returns no secret for the client, which happens without an error when the management client lacks `read:client_keys`.
+- The app's SPA client and API on the test tenant stay in the app's Terraform, on the same two providers, with their values written to `ci` under `AUTH0_TEST_` names of the app's choosing (`AUTH0_TEST_CLIENT_ID`, `AUTH0_TEST_AUDIENCE`). A `post-login` action is bound with `auth0_trigger_action` (singular) and returns early for other apps' clients: the tenant is shared.
+- `deploy-cloudflare.yml` leaves `AUTH0_TEST_*` out of the Worker by default, which covers the management client's references in `base`. A caller with its own `doppler-exclude-keys` adds `AUTH0_TEST_` to it.
+- `?ref=main` follows this repo, like the workflows. `deploy-terraform.yml` fetches the module on every run (it caches providers only); locally, `terraform init -upgrade` picks up a change.
+- To rotate the client's secret, rotate it in Auth0 and apply: the module writes the new value to Doppler.
 - The module's tests are offline: `terraform init && terraform test` in its folder.
 
-**The job.** A second call of `playwright.yml`, with a command that deletes the users a stopped run left:
+**The job.** A second call of `playwright.yml`, with the `ci` config and a command that deletes the users a stopped run left:
 
 ```yaml
   signed-in:
     needs: decide
-    if: needs.decide.outputs.e2e == 'true'
+    # It reads secrets: on a pull request, only one from this repo by a person
+    # or by Claude's sessions. Renovate's and Dependabot's bring package
+    # versions nobody has looked at yet.
+    if: >-
+      needs.decide.outputs.e2e == 'true' &&
+      (github.event_name != 'pull_request' ||
+        (github.event.pull_request.head.repo.full_name == github.repository &&
+          (github.event.pull_request.user.type == 'User' ||
+            github.event.pull_request.user.login == 'unstable-studios-claude-sessions[bot]')))
     uses: unstable-studios/.github/.github/workflows/playwright.yml@main
     with:
       playwright-script: pnpm e2e:signed-in
@@ -536,15 +558,17 @@ module "auth0_test_client" {
         playwright-report-signed-in/
         test-results-signed-in/
       doppler-project: my-app
-      doppler-config: base
+      doppler-config: ci
     secrets:
-      DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN }}
+      DOPPLER_TOKEN: ${{ secrets.DOPPLER_TOKEN_CI }}
 ```
 
-- The job reads secrets, so the caller's `decide` job runs only for the repo's own pull requests by a person or by Claude's sessions, not Renovate's or Dependabot's: their package versions haven't been looked at yet.
-- `cleanup-script` is the app's own command around the package's `cleanUp`. It runs with the same Doppler config as the tests, and is skipped when the tests never started.
+- Not a job of the gate: `ci-gate` doesn't `need` it. It skips for pull requests that get no secrets, and it depends on Auth0 being up, so a required check on it would block merges for reasons the change didn't cause. Read its result on the pull request before merging.
+- `decide` itself has no author check and says yes to a fork's pull request, so the condition is on this job.
+- The token can write to `ci`. That config holds only test values, which is the reason it is a config of its own.
+- `cleanup-script` is the app's own command around the package's `cleanUp`. It runs with the same Doppler config as the tests, and is skipped when the tests never started. If it fails, the job fails.
 - `report-name` keeps this job's report apart from the local browser tests' in the same run.
-- The upload never includes `.playwright-artifacts-*`, where a stopped run leaves raw traces with the test users' tokens.
+- The upload never includes `.playwright-artifacts-*`, where a stopped run leaves raw traces with the test users' tokens. The package keeps tokens out of the finished traces of the contexts it opens; a trace of any other context in `report-path` is uploaded as it is.
 
 ### CI for an Apple App
 
