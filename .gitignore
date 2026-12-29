@@ -1,0 +1,3 @@
+# Terraform modules: providers and lock files are the caller's
+.terraform/
+.terraform.lock.hcl
