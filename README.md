@@ -486,7 +486,7 @@ jobs:
 
 Tests that open the app already signed in, as a throwaway user on the Auth0 test tenant ([`@unstable-studios/auth0/testing`](https://github.com/unstable-studios/echo-libs/tree/main/packages/auth0#signed-in-tests-playwright)). Three parts: a client on the test tenant (the Terraform module below), the app's own SPA client and API there, and a second call of `playwright.yml`.
 
-Test values live in a Doppler config of their own, `ci`. The job that runs the tests reads the whole config it is given, and a pull request's code runs in that job, so it never gets `base`: that holds the app's live secrets and the test tenant's management client.
+Test values live in a Doppler config of their own, `ci`. The job that runs the tests reads the whole config it is given, and a pull request's code runs in that job, so it never gets `base`: that holds the app's live secrets and the test tenant's management client. The job's token for `ci` is read-only; Terraform writes with a second token the job never sees.
 
 **The client.** [`terraform/auth0-test-client`](terraform/auth0-test-client) makes the app's CI client on the test tenant: the password-realm grant to sign a test user in without a login page, enabled on the `test-users` connection, and the Management API scopes `create:users`, `read:users` and `delete:users`. It writes what the tests read to the `ci` config.
 
@@ -502,7 +502,7 @@ provider "auth0" {
 
 provider "doppler" {
   alias         = "ci"
-  doppler_token = data.doppler_secrets.this.map.DOPPLER_TOKEN_CI
+  doppler_token = data.doppler_secrets.this.map.DOPPLER_TOKEN_CI_WRITE
 }
 
 module "auth0_test_client" {
@@ -520,7 +520,8 @@ module "auth0_test_client" {
 | Doppler key | Config | Written by | Value |
 | --- | --- | --- | --- |
 | `AUTH0_TEST_MGMT_DOMAIN`, `AUTH0_TEST_MGMT_CLIENT_ID`, `AUTH0_TEST_MGMT_CLIENT_SECRET`, `AUTH0_TEST_MGMT_AUDIENCE` | `base` | By hand, once, as references to Doppler `auth0-test/base` | The test tenant's management client, for the `auth0.test` provider |
-| `DOPPLER_TOKEN_CI` | `base` | By hand, once | A service token for the `ci` config with write access: Terraform writes with it, and the test job reads with it |
+| `DOPPLER_TOKEN_CI_WRITE` | `base` | By hand, once | A service token for the `ci` config with write access, for the `doppler.ci` provider. Only Terraform uses it |
+| `DOPPLER_TOKEN_CI` | `base` | By hand, once | A second service token for the `ci` config, read-only (a service token's default). The test job reads with it |
 | `AUTH0_TEST_TENANT_DOMAIN` | `ci` | The module | The test tenant's `auth0.com` domain |
 | `AUTH0_TEST_CI_CLIENT_ID`, `AUTH0_TEST_CI_CLIENT_SECRET` | `ci` | The module | The CI client |
 | `AUTH0_TEST_CI_CONNECTION` | `ci` | The module | `test-users` |
@@ -565,7 +566,7 @@ module "auth0_test_client" {
 
 - Not a job of the gate: `ci-gate` doesn't `need` it. It skips for pull requests that get no secrets, and it depends on Auth0 being up, so a required check on it would block merges for reasons the change didn't cause. Read its result on the pull request before merging.
 - `decide` itself has no author check and says yes to a fork's pull request, so the condition is on this job.
-- The token can write to `ci`. That config holds only test values, which is the reason it is a config of its own.
+- `DOPPLER_TOKEN_CI` is read-only, so nothing that runs in the job can change the test values for a later run or add a value to `ci`. Never pass `DOPPLER_TOKEN_CI_WRITE` to a job: Terraform reads it from `base` itself.
 - `cleanup-script` is the app's own command around the package's `cleanUp`. It runs with the same Doppler config as the tests, and is skipped when the tests never started. If it fails, the job fails.
 - `report-name` keeps this job's report apart from the local browser tests' in the same run.
 - The upload never includes `.playwright-artifacts-*`, where a stopped run leaves raw traces with the test users' tokens. The package keeps tokens out of the finished traces of the contexts it opens; a trace of any other context in `report-path` is uploaded as it is.
