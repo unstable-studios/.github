@@ -492,6 +492,8 @@ Test values live in a Doppler config of their own, `ci`. The job that runs the t
 
 ```hcl
 # infra/auth0-test.tf
+# data.doppler_secrets.this is the app's own: `data "doppler_secrets" "this" {}`
+# on the default doppler provider, which reads `base`.
 provider "auth0" {
   alias         = "test"
   domain        = data.doppler_secrets.this.map.AUTH0_TEST_MGMT_DOMAIN
@@ -526,11 +528,28 @@ module "auth0_test_client" {
 | `AUTH0_TEST_CI_CLIENT_ID`, `AUTH0_TEST_CI_CLIENT_SECRET` | `ci` | The module | The CI client |
 | `AUTH0_TEST_CI_CONNECTION` | `ci` | The module | `test-users` |
 
+The `ci` config and both tokens come first: the plan of the pull request that adds the HCL reads `DOPPLER_TOKEN_CI_WRITE` and the four references from `base`.
+
+```sh
+p=my-app
+doppler environments create ci ci -p "$p"
+# the job's token: read-only, the default
+doppler configs tokens create tests -p "$p" -c ci --plain | tr -d '\n' |
+  doppler secrets set DOPPLER_TOKEN_CI -p "$p" -c base --silent >/dev/null
+# Terraform's token
+doppler configs tokens create terraform -p "$p" -c ci --access read/write --plain | tr -d '\n' |
+  doppler secrets set DOPPLER_TOKEN_CI_WRITE -p "$p" -c base --silent >/dev/null
+# prints "tests read" and "terraform read/write"
+doppler configs tokens -p "$p" -c ci --json | jq -r '.[] | "\(.name) \(.access)"'
+```
+
+The repository's sync of `base` brings both to GitHub as repository secrets. Only `DOPPLER_TOKEN_CI` is ever passed to a job.
+
 - The module refuses any tenant that isn't in its own list of test tenants. It checks the domain the provider sends its calls to, so a provider set to a live tenant fails the plan. A tenant without the `test-users` connection (echo-core's `auth0-test-core` stack makes it) fails too.
 - It refuses to write to `base`, `release` or `prd`. The `AUTH0_TEST_` prefix is a second guard: a value in the wrong config can't replace a live `AUTH0_*` one.
 - It fails when Auth0 returns no secret for the client, which happens without an error when the management client lacks `read:client_keys`.
 - The app's SPA client and API on the test tenant stay in the app's Terraform, on the same two providers, with their values written to `ci` under `AUTH0_TEST_` names of the app's choosing (`AUTH0_TEST_CLIENT_ID`, `AUTH0_TEST_AUDIENCE`). A `post-login` action is bound with `auth0_trigger_action` (singular) and returns early for other apps' clients: the tenant is shared.
-- `deploy-cloudflare.yml` leaves `AUTH0_TEST_*` out of the Worker by default, which covers the management client's references in `base`. A caller with its own `doppler-exclude-keys` adds `AUTH0_TEST_` to it.
+- `deploy-cloudflare.yml` leaves `AUTH0_TEST_*` out of the Worker by default, which covers the management client's references in `base`. A caller with its own `doppler-exclude-keys` adds `AUTH0_TEST_` to it and keeps `DOPPLER_`, which is what keeps the two tokens out.
 - `?ref=main` follows this repo, like the workflows. `deploy-terraform.yml` fetches the module on every run (it caches providers only); locally, `terraform init -upgrade` picks up a change.
 - To rotate the client's secret, rotate it in Auth0 and apply: the module writes the new value to Doppler.
 - The module's tests are offline: `terraform init && terraform test` in its folder.
@@ -567,6 +586,7 @@ module "auth0_test_client" {
 - Not a job of the gate: `ci-gate` doesn't `need` it. It skips for pull requests that get no secrets, and it depends on Auth0 being up, so a required check on it would block merges for reasons the change didn't cause. Read its result on the pull request before merging.
 - `decide` itself has no author check and says yes to a fork's pull request, so the condition is on this job.
 - `DOPPLER_TOKEN_CI` is read-only, so nothing that runs in the job can change the test values for a later run or add a value to `ci`. Never pass `DOPPLER_TOKEN_CI_WRITE` to a job: Terraform reads it from `base` itself.
+- That holds for this job only. A job that reads `base` on a pull request, such as a Terraform plan run with `base`'s token, reaches everything in `base`, the write token included.
 - `cleanup-script` is the app's own command around the package's `cleanUp`. It runs with the same Doppler config as the tests, and is skipped when the tests never started. If it fails, the job fails.
 - `report-name` keeps this job's report apart from the local browser tests' in the same run.
 - The upload never includes `.playwright-artifacts-*`, where a stopped run leaves raw traces with the test users' tokens. The package keeps tokens out of the finished traces of the contexts it opens; a trace of any other context in `report-path` is uploaded as it is.
