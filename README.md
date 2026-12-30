@@ -533,25 +533,28 @@ The `ci` config and both tokens come first: the plan of the pull request that ad
 ```sh
 p=my-app
 doppler environments create ci ci -p "$p"
-# the job's token: read-only, the default
-doppler configs tokens create tests -p "$p" -c ci --plain | tr -d '\n' |
-  doppler secrets set DOPPLER_TOKEN_CI -p "$p" -c base --silent >/dev/null
-# Terraform's token
-doppler configs tokens create terraform -p "$p" -c ci --access read/write --plain | tr -d '\n' |
-  doppler secrets set DOPPLER_TOKEN_CI_WRITE -p "$p" -c base --silent >/dev/null
-# prints exactly two lines, "tests read" and "terraform read/write"
-doppler configs tokens -p "$p" -c ci --json | jq -r '.[] | "\(.name) \(.access)"'
-# sets and removes a throwaway key in ci with the stored write token,
+# the job token: read-only, the default
+(t="$(doppler configs tokens create tests -p "$p" -c ci --plain)" && [ -n "$t" ] &&
+  printf %s "$t" | doppler secrets set DOPPLER_TOKEN_CI -p "$p" -c base --silent >/dev/null)
+# the Terraform token
+(t="$(doppler configs tokens create terraform -p "$p" -c ci --access read/write --plain)" && [ -n "$t" ] &&
+  printf %s "$t" | doppler secrets set DOPPLER_TOKEN_CI_WRITE -p "$p" -c base --silent >/dev/null)
+# prints two lines, "tests read" and "terraform read/write", each with its date and slug
+doppler configs tokens -p "$p" -c ci --json | jq -r '.[] | "\(.name) \(.access) \(.created_at) \(.slug)"'
+# sets a throwaway key in ci with the stored write token, removes it,
 # then prints "write token works"
-DOPPLER_TOKEN="$(doppler secrets get DOPPLER_TOKEN_CI_WRITE -p "$p" -c base --plain)" \
-  doppler secrets set WRITE_PROBE=1 -p "$p" -c ci --silent >/dev/null &&
+(t="$(doppler secrets get DOPPLER_TOKEN_CI_WRITE -p "$p" -c base --plain)" && [ -n "$t" ] &&
+  DOPPLER_TOKEN="$t" doppler secrets set WRITE_PROBE=1 -p "$p" -c ci --silent >/dev/null &&
   doppler secrets delete WRITE_PROBE -p "$p" -c ci --yes --silent >/dev/null &&
-  echo "write token works"
+  echo "write token works")
 ```
 
-The last command matters because a plan before the first apply never uses the write token: a wrong value under that name passes the plan and fails the apply. A third line in the listing is a token whose value was never stored, left by a command that failed halfway; revoke it with `doppler configs tokens revoke`.
+- A token command that fails stores nothing, and the last command prints nothing when the stored value is missing or empty.
+- The last command matters because a plan before the first apply never uses the write token: a wrong token under that name passes that plan and fails the first apply.
+- A third line in the listing is an extra token: one whose value was never stored, or one a second run replaced. Revoke it by its slug, the last column, then run the last command again: `doppler configs tokens revoke <slug> -p "$p" -c ci`.
+- If the last command stops at the delete, `WRITE_PROBE` is still in `ci`: delete it by hand.
 
-The repository's sync of `base` brings both to GitHub as repository secrets. Only `DOPPLER_TOKEN_CI` is ever passed to a job.
+The repository's sync of `base` brings both tokens to GitHub as repository secrets. Only `DOPPLER_TOKEN_CI` is ever passed to a job.
 
 - The module refuses any tenant that isn't in its own list of test tenants. It checks the domain the provider sends its calls to, so a provider set to a live tenant fails the plan. A tenant without the `test-users` connection (echo-core's `auth0-test-core` stack makes it) fails too.
 - It refuses to write to `base`, `release` or `prd`. The `AUTH0_TEST_` prefix is a second guard: a value in the wrong config can't replace a live `AUTH0_*` one.
