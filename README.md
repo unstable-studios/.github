@@ -539,9 +539,17 @@ doppler configs tokens create tests -p "$p" -c ci --plain | tr -d '\n' |
 # Terraform's token
 doppler configs tokens create terraform -p "$p" -c ci --access read/write --plain | tr -d '\n' |
   doppler secrets set DOPPLER_TOKEN_CI_WRITE -p "$p" -c base --silent >/dev/null
-# prints "tests read" and "terraform read/write"
+# prints exactly two lines, "tests read" and "terraform read/write"
 doppler configs tokens -p "$p" -c ci --json | jq -r '.[] | "\(.name) \(.access)"'
+# sets and removes a throwaway key in ci with the stored write token,
+# then prints "write token works"
+DOPPLER_TOKEN="$(doppler secrets get DOPPLER_TOKEN_CI_WRITE -p "$p" -c base --plain)" \
+  doppler secrets set WRITE_PROBE=1 -p "$p" -c ci --silent >/dev/null &&
+  doppler secrets delete WRITE_PROBE -p "$p" -c ci --yes --silent >/dev/null &&
+  echo "write token works"
 ```
+
+The last command matters because a plan before the first apply never uses the write token: a wrong value under that name passes the plan and fails the apply. A third line in the listing is a token whose value was never stored, left by a command that failed halfway; revoke it with `doppler configs tokens revoke`.
 
 The repository's sync of `base` brings both to GitHub as repository secrets. Only `DOPPLER_TOKEN_CI` is ever passed to a job.
 
